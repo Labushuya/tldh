@@ -85,6 +85,7 @@ import dev.bitsbots.tldhbench.audio.AudioPreparationProfiles
 import dev.bitsbots.tldhbench.audio.LongFormAudioComposer
 import dev.bitsbots.tldhbench.audio.LongFormProfile
 import dev.bitsbots.tldhbench.audio.LongFormProfiles
+import dev.bitsbots.tldhbench.compare.CompareScreen
 import dev.bitsbots.tldhbench.corpus.BuiltInReferenceCorpus
 import dev.bitsbots.tldhbench.corpus.ReferenceCorpusManager
 import dev.bitsbots.tldhbench.corpus.ReferenceSample
@@ -113,14 +114,14 @@ private val Bg = Color(0xFF09040A)
 private val Surface = Color(0xFF150A12)
 private val Surface2 = Color(0xFF24101C)
 private val Accent = Color(0xFFA50B5E)
-private val Accent2 = Color(0xFFD83F8D)
-private val TextMain = Color(0xFFFBEAF4)
-private val TextMuted = Color(0xFFC9AFC0)
-private val Good = Color(0xFF34D399)
-private val Warn = Color(0xFFFBBF24)
-private val Bad = Color(0xFFFB7185)
+internal val Accent2 = Color(0xFFD83F8D)
+internal val TextMain = Color(0xFFFBEAF4)
+internal val TextMuted = Color(0xFFC9AFC0)
+internal val Good = Color(0xFF34D399)
+internal val Warn = Color(0xFFFBBF24)
+internal val Bad = Color(0xFFFB7185)
 private val FieldBg = Color(0xFF0B0509)
-private val FieldBorder = Color(0xFF7A365A)
+internal val FieldBorder = Color(0xFF7A365A)
 private val DisabledBg = Color(0xFF2B1723)
 private val DisabledText = Color(0xFF8D7484)
 
@@ -209,7 +210,7 @@ fun BenchApp(sharedAudioState: MutableState<SharedAudio?>) {
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
-    var selectedSection by remember { mutableStateOf(BenchSection.Start) }
+    var selectedSection by remember { mutableStateOf(BenchSection.Compare) }
     var selectedModel by remember {
         mutableStateOf(
             VoskModelCatalog.byId(
@@ -625,7 +626,7 @@ fun BenchApp(sharedAudioState: MutableState<SharedAudio?>) {
                 error = null
                 busyLabel = null
                 progress = 0
-                selectedSection = BenchSection.Run
+                selectedSection = BenchSection.Compare
             }
         }
     }
@@ -661,7 +662,14 @@ fun BenchApp(sharedAudioState: MutableState<SharedAudio?>) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Header()
-                ActiveSetupCard(
+                if (selectedSection == BenchSection.Compare) {
+                    CompareScreen(
+                        sharedAudio = sharedAudioState.value?.takeIf { it.sourceKind == AudioSourceKind.EXTERNAL_SHARE },
+                        onPickAudio = { uri ->
+                            sharedAudioState.value = SharedAudio(uri = uri, mimeType = context.contentResolver.getType(uri), displayName = uri.lastPathSegment?.substringAfterLast('/'))
+                        }
+                    )
+                } else ActiveSetupCard(
                     activeEngineId = activeEngineId,
                     selectedModel = selectedModel,
                     modelInstalled = installedIds.contains(selectedModel.id),
@@ -684,6 +692,8 @@ fun BenchApp(sharedAudioState: MutableState<SharedAudio?>) {
                 SectionNav(selected = selectedSection, onSelect = { selectedSection = it })
 
                 when (selectedSection) {
+                    BenchSection.Compare -> Unit
+
                     BenchSection.Start -> StartSection(
                         appVersion = BuildConfig.VERSION_NAME,
                         onGoEngines = { selectedSection = BenchSection.Engines },
@@ -1146,6 +1156,7 @@ fun BenchApp(sharedAudioState: MutableState<SharedAudio?>) {
 }
 
 private enum class BenchSection(val label: String) {
+    Compare("Vergleich"),
     Start("Start"),
     Engines("Engines"),
     Models("Modelle"),
@@ -1281,7 +1292,7 @@ private fun StartSection(
             SecondaryActionButton("Updates", onGoUpdates)
         }
     }
-    CardBlock(title = "v0.6.0 Fokus") {
+    CardBlock(title = "Engine-Notizen (seit v0.6.0)") {
         Text("Diese Version ergänzt Whistle (Cactus Compute) als dritte lokale Engine: 16.9-MB-Modell, Deutsch-Lock, Wort-Zeitstempel. Die App schneidet Audio an Sprechpausen in Stücke <= 25 s, weil die Engine-eigenen 30-s-Fenster im Desktop-Test ganze Sätze ausließen.", color = TextMuted, lineHeight = 20.sp)
         Text("Desktop-Vorabtest (49 Goldstandard-Sätze, strenge WER): Whistle ≈ Whisper base (15,7 % vs. 14,5 %), Whisper small klar besser (10,0 %). Offen ist vor allem das Tempo auf dem Handy.", color = Warn, fontSize = 13.sp, lineHeight = 18.sp)
     }
@@ -2563,7 +2574,7 @@ private fun BenchButtonText(label: String) {
 }
 
 @Composable
-private fun PrimaryActionButton(
+internal fun PrimaryActionButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth(),
@@ -2575,7 +2586,7 @@ private fun PrimaryActionButton(
 }
 
 @Composable
-private fun SecondaryActionButton(
+internal fun SecondaryActionButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth(),
@@ -2587,7 +2598,7 @@ private fun SecondaryActionButton(
 }
 
 @Composable
-private fun ActionStack(content: @Composable ColumnScope.() -> Unit) {
+internal fun ActionStack(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
@@ -2600,7 +2611,7 @@ private fun Header() {
 }
 
 @Composable
-private fun CardBlock(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun CardBlock(title: String, content: @Composable ColumnScope.() -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = Surface),
         shape = RoundedCornerShape(24.dp),
