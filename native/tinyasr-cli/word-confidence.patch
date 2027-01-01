@@ -1,0 +1,125 @@
+diff --git a/src/ffi.rs b/src/ffi.rs
+index 4d4f8cc..abd53b7 100644
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -609,7 +609,7 @@ mod tests {
+     #[test]
+     fn events_json_formats_floats_and_escapes() {
+         let ev = [
+-            Event::Commit(vec![Word { text: "hi\t\"\\\n".into(), start: 0.0, end: 1.236, join: true }]),
++            Event::Commit(vec![Word { text: "hi\t\"\\\n".into(), start: 0.0, end: 1.236, join: true, p: 1.0 }]),
+             Event::Eou { at: 12.344, p: 0.9876 },
+         ];
+         let got = events_json(&ev);
+diff --git a/src/file.rs b/src/file.rs
+index d761668..cd14695 100644
+--- a/src/file.rs
++++ b/src/file.rs
+@@ -209,7 +209,7 @@ impl<'m> Transcription<'m> {
+         if let Some(&(_, e)) = sp.last() {
+             self.last_end = e as f64;
+         }
+-        ws.into_iter().zip(sp).map(|(w, (start, end))| Word { text: show_quotes(w.w, &self.m.asr.langs[self.lang]), start, end, join: w.join }).collect()
++        ws.into_iter().zip(sp).map(|(w, (start, end))| Word { text: show_quotes(w.w, &self.m.asr.langs[self.lang]), start, end, join: w.join, p: w.lpmin.min(0.0).exp() }).collect()
+     }
+ }
+ 
+diff --git a/src/lib.rs b/src/lib.rs
+index 1928d30..659ab05 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -119,6 +119,8 @@ pub struct Word {
+     pub start: f32,
+     pub end: f32,
+     pub join: bool,
++    /// Probability (0..1) of the word's least sure token, punctuation left out: a confidence hint, not calibrated.
++    pub p: f32,
+ }
+ 
+ /// What recognition reports, in order.
+diff --git a/src/session.rs b/src/session.rs
+index 21ba657..4b761f1 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -239,7 +239,7 @@ impl<'m> Session<'m> {
+         let mut ws: Vec<W> = ws.iter().zip(texts).map(|(w, text)| W { w: text, ..w.clone() }).collect();
+         ws = units(ws, self.m.asr.langs[self.lang].units);
+         let sp = spans(&ws, from, |f| usize::try_from(f - f0).ok().and_then(|i| self.vf.get(i).copied()));
+-        ws.into_iter().zip(sp).map(|(w, (start, end))| Word { text: show_quotes(w.w, &self.m.asr.langs[self.lang]), start, end, join: w.join }).collect()
++        ws.into_iter().zip(sp).map(|(w, (start, end))| Word { text: show_quotes(w.w, &self.m.asr.langs[self.lang]), start, end, join: w.join, p: w.lpmin.min(0.0).exp() }).collect()
+     }
+ 
+     fn stream_words(&self) -> Vec<W> {
+@@ -333,7 +333,7 @@ impl<'m> Session<'m> {
+             w.text = close(&w.text, false, lang);
+         }
+         let mut key = String::new();
+-        for w in open.iter().chain([Word { text: "\0".into(), start: 0.0, end: 0.0, join: false }].iter()).chain(&tail) {
++        for w in open.iter().chain([Word { text: "\0".into(), start: 0.0, end: 0.0, join: false, p: 1.0 }].iter()).chain(&tail) {
+             key.push_str(&w.text);
+             key.push(' ');
+         }
+diff --git a/src/text.rs b/src/text.rs
+index 6359e55..221eb50 100644
+--- a/src/text.rs
++++ b/src/text.rs
+@@ -18,6 +18,8 @@ pub struct W {
+     pub te: f64,
+     pub tw: f64,
+     pub lp: f32,
++    /// Log-probability of the word's least sure token with a letter or digit (0 if it has none).
++    pub lpmin: f32,
+     pub ts: Vec<(usize, f64)>,
+     pub join: bool,
+ }
+@@ -40,8 +42,11 @@ pub fn words(pieces: &[String], tk: &[Token], t0: f64) -> Vec<W> {
+                     last.tw = t;
+                 }
+                 last.lp = k.logp;
++                if p.chars().any(char::is_alphanumeric) {
++                    last.lpmin = last.lpmin.min(k.logp);
++                }
+             }
+-            _ => out.push(W { w: p.replace('▁', ""), t, te: t, tw: t, lp: k.logp, ts: alloc::vec![(0, t)], join: false }),
++            _ => out.push(W { w: p.replace('▁', ""), t, te: t, tw: t, lp: k.logp, lpmin: if p.chars().any(char::is_alphanumeric) { k.logp } else { 0.0 }, ts: alloc::vec![(0, t)], join: false }),
+         }
+     }
+     out.retain(|w| !w.w.is_empty());
+@@ -124,7 +129,7 @@ fn khmer_units(ws: Vec<W>) -> Vec<W> {
+             let (b0, b1) = (ch[x].0, ch[y - 1].0);
+             let end = if y < ch.len() { ch[y].0 } else { w.w.len() };
+             let (t, te) = (time(b0), time(b1));
+-            out.push(W { w: w.w[b0..end].into(), t, te, tw: te, lp: w.lp, ts: alloc::vec![(0, t)], join: k > 0 || w.join });
++            out.push(W { w: w.w[b0..end].into(), t, te, tw: te, lp: w.lp, lpmin: w.lpmin, ts: alloc::vec![(0, t)], join: k > 0 || w.join });
+         }
+     }
+     out
+@@ -160,7 +165,7 @@ fn char_units(w: W, out: &mut Vec<W>) {
+         let (b0, b1) = (ch[x].0, ch[y - 1].0);
+         let end = if y < ch.len() { ch[y].0 } else { w.w.len() };
+         let (t, te) = (time(b0), time(b1));
+-        out.push(W { w: w.w[b0..end].into(), t, te, tw: te, lp: w.lp, ts: alloc::vec![(0, t)], join: k > 0 || w.join });
++        out.push(W { w: w.w[b0..end].into(), t, te, tw: te, lp: w.lp, lpmin: w.lpmin, ts: alloc::vec![(0, t)], join: k > 0 || w.join });
+     }
+ }
+ 
+diff --git a/src/tinypar.rs b/src/tinypar.rs
+index d4dd3a7..91c8f0f 100644
+--- a/src/tinypar.rs
++++ b/src/tinypar.rs
+@@ -842,6 +842,7 @@ impl ParaState {
+                     start,
+                     end: start,
+                     join: true,
++                    p: 1.0,
+                 });
+                 for (wi, mut w) in sp.into_iter().enumerate() {
+                     if wi == 0 {
+@@ -982,6 +983,7 @@ impl TinyPar {
+                     start: st,
+                     end: st,
+                     join: true,
++                    p: 1.0,
+                 });
+                 for (wi, mut w) in ws.into_iter().enumerate() {
+                     if wi == 0 {
