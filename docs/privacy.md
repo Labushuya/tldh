@@ -16,7 +16,7 @@ The model download:
 
 - fetches `ggml-base-q5_1.bin` or `ggml-small-q5_1.bin` from a pinned Hugging Face revision
 - verifies size and SHA-256 before the model is used
-- stores the model in app-private storage (`files/whisper-models`), outside the session folders
+- stores the model in app-private storage (`files/whisper-models`), outside the job folders
 
 Audio is never uploaded. Transcription runs entirely on the device.
 
@@ -31,21 +31,25 @@ There is no analytics, telemetry, account system or cloud audio processing.
 
 ## Job data (one voice note)
 
-A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, transcript with word times and confidences, technical details, the user's corrections).
+A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, transcript with word times and confidences, technical details).
 
 - The original audio is only read. It is never copied in full to a shared location, never modified and never deleted by tl;dh. This holds for files from a messenger's media folder too; tl;dh has no permission to write there.
 - Nothing is sent anywhere. The job is processed on the device only.
 - A job ends, and its folder is deleted, when the user closes the result (X, back, or "Session löschen"), cancels or discards it, or shares or opens a new voice note. Closing the app, switching apps, rotating the phone, turning the display off or swiping the app away from the recents list does not end a job.
-- A job older than 24 hours is deleted on the next app start, whatever its state.
+- An error does not end a job as long as another attempt can work (storage full, recognition stopped, out of memory): tl;dh names the reason and offers "Erneut versuchen" and "Verwerfen". Only a file that is rejected or cannot be decoded ends the job right away.
+- When a voice note is interrupted or waits for the recognition model, leaving the screen with the back gesture deletes nothing. It is deleted only with "Verwerfen".
+- Without a recognition model (first use) the voice note is decoded and stored before the model download, so it waits in the job folder and not in the messenger.
+- A job older than 24 hours is deleted the next time tl;dh is opened: on start, and also when the user returns to the app while it is still in memory. A transcription that is running at that moment is finished first.
 - The job state is written atomically (temporary file, sync, rename), with a format version. A state that cannot be read or has an unknown version is deleted rather than shown.
 
 ### After a crash or process kill
 
 On the next start without a new voice note, the job is restored:
 
-- A finished result is shown again, with the transcript and technical details.
+- A finished result is shown again, with the transcript and technical details. If its audio copy is missing or damaged, the text is shown and only listening to single words is off.
 - A transcription that was interrupted once runs again automatically from the working copy.
-- A transcription that was interrupted twice is not restarted automatically; the user chooses between retrying and discarding.
+- A transcription that was interrupted twice is not restarted automatically, and a finished result that could not be shown twice is not opened automatically; the user chooses between retrying and discarding. Both are counted in `state.json` before the attempt starts.
+- "Abbrechen" in a progress notification left over from the earlier process ends the job instead of restarting it.
 - A working copy that was not complete is deleted, and the user is asked to share the voice note again.
 
 Audio picked with "Audiodatei öffnen" is read through the system file picker's temporary permission; tl;dh does not request storage permissions and keeps no reference to the file after the job ends.
@@ -56,7 +60,9 @@ Hard process kills can bypass Android lifecycle callbacks. Therefore the start-u
 
 ### Deletion safeguard
 
-All deletion in the app goes through one function. It only deletes paths inside the app's own job folders, refuses `..` in paths and refuses any symbolic link on the way or as the target. Links inside a job folder are removed as links and never followed.
+All deletion of voice-note data (working copies, whisper's temporary files, job states, and the session folders of earlier versions) goes through one function. It only deletes paths inside the app's own job folders, refuses `..` in paths and refuses any symbolic link on the way or as the target. Links inside a job folder are removed as links and never followed.
+
+Recognition models (`files/whisper-models`) and update downloads (`cache/updates`) contain nothing from voice notes and are deleted by their own code, each only its own files.
 
 ## Background work and notifications
 

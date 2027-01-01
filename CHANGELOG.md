@@ -8,11 +8,18 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ### Added
 - A voice note survives a crash or a process kill. Its working copy and state are kept in the app's private storage until the note is closed, discarded or replaced, and are restored on the next start: a finished result comes back with its details, an interrupted transcription runs again once, and after a second interruption the app asks whether to retry or discard.
+- If processing fails for a reason that can go away (storage full, recognition stopped, memory short), tl;dh names the reason and offers "Erneut versuchen" and "Verwerfen" instead of dropping the voice note. Only files it rejects or cannot decode end right away.
+- First use without a model: the voice note is taken over before the download, so it survives leaving or losing the app during setup. Closing the setup asks before it discards the note.
+- A finished result whose audio copy is missing or damaged is still shown; only listening to single words is off, with a note saying so.
 - The recents preview is hidden on Android 13 and newer (`setRecentsScreenshotEnabled(false)`); screenshots stay possible.
 
 ### Changed
+- On the question about an interrupted voice note, the back gesture only leaves the app. Only "Verwerfen" deletes.
+- A finished result is shown even if storing it fails, and a result that could not be shown twice is not opened automatically again.
+- "Abbrechen" in a progress notification from before a crash ends the voice note instead of starting it again.
+- The note's date is when the voice note came in, also after a restart.
 - Voice-note data is deleted in one place only, with a guard that refuses paths outside the app's job folders, `..` and symbolic links. The original audio is never modified or deleted.
-- Job folders older than 24 hours are removed on the next start, together with `tldh-session-*` folders from earlier versions.
+- Voice notes older than 24 hours are removed on the next start and when returning to the app, with a short message; a running transcription is finished first. `tldh-session-*` folders from earlier versions are removed on start.
 - Whisper's temporary WAV file and its process are cleaned up also when starting the process fails.
 
 

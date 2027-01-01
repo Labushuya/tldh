@@ -293,7 +293,7 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 
 **Waveform.** 3 dp bars on a 6 dp pitch. Idle bars use outline color; progress fills them with glow up to a blinking white frontier. The processing waveform is computed from the real loudness of the voice note.
 
-**Toast.** Glass pane with a success check and one sentence, shown for about three seconds after a session is deleted or a run is cancelled.
+**Toast.** Glass pane with a success check and one sentence, shown for about three seconds after a session is deleted, discarded or expired, or a run is cancelled.
 
 ## Do's and Don'ts
 
@@ -302,6 +302,7 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 - Do use glass only for floating chrome, and only when something is underneath.
 - Do return to the start screen with a confirmation after closing a result; never leave old content on screen.
 - Do label every icon-only button for TalkBack.
+- Do keep a waiting voice note (interrupted, or before the model is set up) until the user taps "Verwerfen". Back leaves the app or asks; it never deletes.
 - Don't use gradients as backgrounds, glows behind cards, or neon outlines.
 - Don't use the accent or glow color for small text.
 - Don't use emoji or AI sparkle icons; icons are 24 dp line icons with round caps.
