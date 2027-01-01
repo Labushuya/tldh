@@ -5,7 +5,7 @@ data class BarRect(val x: Float, val width: Float, val height: Float, val proces
 
 data class CompressionFrame(
     val bars: List<BarRect>,
-    /** Where whisper currently is, between the transcribed strip and the remaining audio. */
+    /** Where the recognition currently is, between the transcribed strip and the remaining audio. */
     val frontierX: Float,
     /** Centre of the mark's dot, drawn while the strip turns into the mark. */
     val dotX: Float
@@ -27,7 +27,7 @@ data class CompressionSizes(
 
 /**
  * "Long story, short" as motion: bars not yet transcribed keep their full spacing, transcribed bars
- * are squeezed into a dense strip, so the line gets shorter as whisper advances. The line stays
+ * are squeezed into a dense strip, so the line gets shorter as it advances. The line stays
  * centred. With [morph] going from 0 to 1 at the end, the strip converges onto the three bars of the
  * tl;dh mark and the dot appears.
  */

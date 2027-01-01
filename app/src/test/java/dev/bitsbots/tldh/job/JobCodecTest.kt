@@ -31,6 +31,7 @@ class JobCodecTest {
             TranscriptWord("nicht", null, null, 0.99f)
         ),
         performance = listOf("Display an: 12 s"),
+        modelId = "tinyasr-fr-de",
         modelName = "Base (schnell)",
         elapsedMs = 9_000L,
         resultOpens = 2,
@@ -47,6 +48,12 @@ class JobCodecTest {
     fun nullableFieldsSurviveRoundTrip() {
         val record = JobRecord(id = "abc", status = JobStatus.PREPARING, createdAtMs = 5L, origin = "FILE", title = "t", subtitle = "s")
         assertEquals(record, JobCodec.decode(JobCodec.encode(record)))
+    }
+
+    @Test
+    fun stateFromBeforeTheModelWasStoredStaysReadable() {
+        val old = org.json.JSONObject(JobCodec.encode(sample())).apply { remove("modelId") }.toString()
+        assertEquals(sample().copy(modelId = null), JobCodec.decode(old))
     }
 
     @Test

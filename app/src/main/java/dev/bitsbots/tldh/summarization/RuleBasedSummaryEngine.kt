@@ -51,6 +51,7 @@ class RuleBasedSummaryEngine {
                 ?: "Audio erkannt ($durationText · $sizeText), aber kein Text erkannt.",
             questions = analysis?.questions.orEmpty(),
             datesAndNumbers = analysis?.datesAndNumbers.orEmpty(),
+            unsurePhrases = analysis?.unsurePhrases.orEmpty(),
             tasks = analysis?.tasks.orEmpty(),
             checks = analysis?.checks.orEmpty(),
             replies = analysis?.takeIf { transcript != null }?.let { ReplySuggester.suggest(it) },

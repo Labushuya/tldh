@@ -10,6 +10,7 @@ data class MarkSpan(val start: Int, val end: Int, val strong: Boolean)
 
 /** Pure text formatting for the screens, kept free of Android types so it is unit-testable. */
 object UiText {
+    private const val MAX_IGNORED_RISE_SECONDS = 10
     private val whatsAppName = Regex("""^(PTT|AUD)-\d{8}-WA\d+""", RegexOption.IGNORE_CASE)
 
     fun title(origin: AudioOrigin): String = when (origin) {
@@ -44,7 +45,7 @@ object UiText {
     /** "in 21 s transkribiert" / "in 1:05 min transkribiert". */
     fun transcribedIn(ms: Long?): String? {
         if (ms == null || ms <= 0L) return null
-        val seconds = (ms + 500L) / 1000L
+        val seconds = ((ms + 500L) / 1000L).coerceAtLeast(1L)
         return if (seconds < 60) "in $seconds s transkribiert" else "in %d:%02d min transkribiert".format(Locale.GERMANY, seconds / 60, seconds % 60)
     }
 
@@ -54,6 +55,13 @@ object UiText {
         val remainingMs = elapsedMs * (100 - progress) / progress
         return ((remainingMs + 999L) / 1000L).toInt()
     }
+
+    /**
+     * The remaining time to show next. The speed differs from piece to piece; a small rise of the
+     * estimate is left out, so the time does not jump up and down while it runs out.
+     */
+    fun steadyRemaining(shown: Int?, estimate: Int?): Int? =
+        if (shown != null && estimate != null && estimate - shown in 1..MAX_IGNORED_RISE_SECONDS) shown else estimate
 
     fun remainingText(seconds: Int?): String = when {
         seconds == null -> "Läuft komplett auf deinem Handy."

@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,8 +13,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,12 +29,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bitsbots.tldh.analysis.ReplyTone
+import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.WhisperDecoding
-import dev.bitsbots.tldh.transcription.WhisperModelSpec
+import dev.bitsbots.tldh.transcription.downloadLabel
+import dev.bitsbots.tldh.transcription.megabytes
+import dev.bitsbots.tldh.transcription.storageBytes
+import dev.bitsbots.tldh.transcription.storageLabel
 import dev.bitsbots.tldh.ui.BackgroundCheck
 import dev.bitsbots.tldh.ui.BackgroundChecks
 import dev.bitsbots.tldh.ui.ModelUiState
@@ -60,8 +71,8 @@ private val toneSamples = mapOf(
 @Composable
 fun SettingsScreen(
     models: ModelUiState,
-    onSelectModel: (WhisperModelSpec) -> Unit,
-    onDeleteModels: () -> Unit,
+    onSelectModel: (RecognitionModel) -> Unit,
+    onDeleteModels: (List<RecognitionModel>) -> Unit,
     autoThreads: Int,
     threadChoice: Int,
     onThreadChoice: (Int) -> Unit,
@@ -95,14 +106,20 @@ fun SettingsScreen(
         }
     }
     if (confirmDelete) {
+        val unused = models.unused
         ConfirmDialog(
-            title = "Modelle löschen?",
-            text = "Für die nächste Sprachnachricht lädt tl;dh das Modell dann neu herunter.",
+            title = if (unused.isEmpty()) "Modell löschen?" else "Ungenutzte Modelle löschen?",
+            text = if (unused.isEmpty()) {
+                "Für die nächste Sprachnachricht lädt tl;dh das Modell dann neu herunter."
+            } else {
+                "${unused.joinToString(" und ") { "„${it.qualityLabel}“" }} ${if (unused.size == 1) "wird" else "werden"} gelöscht, " +
+                    "das macht ${megabytes(unused.sumOf { it.storageBytes })} frei. „${models.active?.qualityLabel}“ bleibt."
+            },
             confirm = "Löschen",
             dismiss = "Abbrechen",
             onConfirm = {
                 confirmDelete = false
-                onDeleteModels()
+                onDeleteModels(unused.ifEmpty { models.installed })
             },
             onDismiss = { confirmDelete = false }
         )
@@ -112,7 +129,7 @@ fun SettingsScreen(
 @Composable
 private fun RecognitionSection(
     models: ModelUiState,
-    onSelectModel: (WhisperModelSpec) -> Unit,
+    onSelectModel: (RecognitionModel) -> Unit,
     onDeleteRequest: () -> Unit,
     autoThreads: Int,
     threadChoice: Int,
@@ -135,9 +152,9 @@ private fun RecognitionSection(
                     onSelect = onSelectModel,
                     statusFor = { spec ->
                         when {
-                            spec == models.active -> "Aktiv · ${spec.sizeLabel}" to true
-                            spec in models.installed -> "Geladen · ${spec.sizeLabel}" to false
-                            else -> "Nicht geladen · ${spec.sizeLabel} Download" to false
+                            spec == models.active -> "Aktiv · ${spec.storageLabel}" to true
+                            spec in models.installed -> "Geladen · ${spec.storageLabel}" to false
+                            else -> "Nicht geladen · ${spec.downloadLabel} Download" to false
                         }
                     }
                 )
@@ -155,13 +172,13 @@ private fun RecognitionSection(
                     Column(Modifier.weight(1f)) {
                         Text("Belegter Speicher", style = TldhType.Small, color = TldhColors.TextMuted)
                         Text(
-                            if (models.storageBytes == 0L) "Kein Modell geladen" else "%.0f MB".format(Locale.GERMANY, models.storageBytes / 1_000_000.0),
+                            if (models.storageBytes == 0L) "Kein Modell geladen" else megabytes(models.storageBytes),
                             style = TldhType.Row.tabular()
                         )
                     }
                     if (models.installed.isNotEmpty()) {
                         GhostButton(
-                            text = "Modelle löschen",
+                            text = if (models.unused.isEmpty()) "Modell löschen" else "Ungenutzte löschen",
                             onClick = onDeleteRequest,
                             contentColor = TldhColors.Danger,
                             enabled = models.download == null
@@ -174,7 +191,7 @@ private fun RecognitionSection(
             Text(it, style = TldhType.Caption, color = TldhColors.Danger, modifier = Modifier.padding(horizontal = 4.dp))
         }
         Text(
-            "Die Empfehlung richtet sich nach Prozessor und Arbeitsspeicher deines Handys. Modelle werden einmalig geladen und danach offline genutzt.",
+            "Modelle werden einmalig geladen und danach offline genutzt.",
             style = TldhType.Caption,
             color = TldhColors.TextMuted,
             modifier = Modifier.padding(horizontal = 4.dp)
@@ -344,10 +361,41 @@ private fun PrivacySection() {
     }
 }
 
+/** A component with its license text, packaged from the repository's licenses folder. */
+private class License(val text: String, val file: String)
+
+private val licenses = listOf(
+    License("TinyASR · Apache License 2.0 · github.com/dkaraush/tinyasr, für tl;dh um die Wortsicherheit ergänzt", "Apache-2.0.txt"),
+    License("TinyASR-Modell Französisch/Deutsch · Apache License 2.0 · huggingface.co/TelegramMessenger/TinyASR", "Apache-2.0.txt"),
+    License("Silero VAD · MIT License · Copyright (c) 2020-present Silero Team", "silero-vad-MIT.txt"),
+    License("Rust-Standardbibliothek · MIT License oder Apache License 2.0 · Copyright (c) The Rust Project Contributors", "rust-standard-library.txt"),
+    License("whisper.cpp · MIT License · Copyright (c) 2023-2026 The ggml authors", "whisper.cpp-MIT.txt"),
+    License("OpenAI Whisper-Modelle · MIT License · Copyright (c) 2022 OpenAI", "openai-whisper-MIT.txt"),
+    License("Bricolage Grotesque · SIL Open Font License 1.1 · The Bricolage Grotesque Project Authors", "BricolageGrotesque-OFL.txt"),
+    License("AndroidX, Jetpack Compose, Kotlin · Apache License 2.0", "Apache-2.0.txt")
+)
+
+@Composable
+private fun LicenseDialog(license: License, onDismiss: () -> Unit) {
+    val assets = LocalContext.current.assets
+    val text = remember(license) { assets.open(license.file).bufferedReader().use { it.readText() } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Schließen", color = TldhColors.Text, style = TldhType.Label) } },
+        title = { Text(license.text, style = TldhType.BodyStrong) },
+        text = { Text(text.trim('\n'), style = TldhType.Caption, modifier = Modifier.verticalScroll(rememberScrollState())) },
+        containerColor = TldhColors.SurfaceRaised,
+        titleContentColor = TldhColors.Text,
+        textContentColor = TldhColors.TextMuted
+    )
+}
+
 @Composable
 private fun AboutSection(repositorySlug: String, appVersion: String, channel: String) {
     val context = LocalContext.current
     var showLicenses by remember { mutableStateOf(false) }
+    var shownLicense by remember { mutableStateOf<License?>(null) }
+    shownLicense?.let { LicenseDialog(it, onDismiss = { shownLicense = null }) }
     val rotation by animateFloatAsState(if (showLicenses) 90f else 0f, tween(200, easing = TldhMotion.Enter), label = "licenses")
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionLabel("Über")
@@ -368,7 +416,7 @@ private fun AboutSection(repositorySlug: String, appVersion: String, channel: St
             IconRow(
                 icon = null,
                 title = "Lizenzen",
-                subtitle = "whisper.cpp, Whisper-Modelle, Bricolage Grotesque",
+                subtitle = "TinyASR, Silero VAD, whisper.cpp und weitere",
                 onClick = { showLicenses = !showLicenses },
                 trailing = {
                     Icon(
@@ -382,16 +430,20 @@ private fun AboutSection(repositorySlug: String, appVersion: String, channel: St
                 }
             )
             AnimatedVisibility(visible = showLicenses) {
-                Column(
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        "whisper.cpp · MIT License · Copyright (c) 2023-2026 The ggml authors",
-                        "OpenAI Whisper-Modelle · MIT License",
-                        "Bricolage Grotesque · SIL Open Font License 1.1 · The Bricolage Grotesque Project Authors",
-                        "AndroidX, Jetpack Compose, Kotlin · Apache License 2.0"
-                    ).forEach { Text(it, style = TldhType.Caption, color = TldhColors.TextMuted) }
+                Column(Modifier.padding(bottom = 8.dp)) {
+                    licenses.forEach { license ->
+                        Text(
+                            license.text,
+                            style = TldhType.Caption,
+                            color = TldhColors.TextMuted,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(role = Role.Button, onClickLabel = "Lizenztext anzeigen") { shownLicense = license }
+                                .heightIn(min = 48.dp)
+                                .wrapContentHeight()
+                                .padding(horizontal = 20.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
         }

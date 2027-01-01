@@ -6,16 +6,18 @@ package dev.bitsbots.tldh.transcription
  * older phones.
  */
 data class WhisperModelSpec(
-    val id: String,
-    val displayName: String,
-    val qualityLabel: String,
+    override val id: String,
+    override val displayName: String,
+    override val qualityLabel: String,
     val fileName: String,
     val sha256: String,
     val sizeBytes: Long,
-    val description: String
-) {
+    override val description: String
+) : RecognitionModel {
     val url: String get() = "https://huggingface.co/ggerganov/whisper.cpp/resolve/$HF_REVISION/$fileName"
-    val sizeLabel: String get() = "%.0f MB".format(java.util.Locale.GERMANY, sizeBytes / 1_000_000.0)
+    override val engine: RecognitionEngine get() = RecognitionEngine.WHISPER
+    override val directory: String get() = "whisper-models"
+    override val files: List<ModelFile> get() = listOf(ModelFile(fileName, url, sha256, sizeBytes))
 
     private companion object {
         const val HF_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
@@ -51,7 +53,7 @@ data class DeviceProfile(
 /**
  * How whisper-cli decodes. Greedy decoding (one candidate per step) is what the STT bench measured;
  * whisper-cli's own default is a 5-wide beam search, several times slower on a phone CPU for a
- * barely measurable accuracy gain on voice notes.
+ * barely measurable accuracy gain on voice notes. The thread count applies to every recognizer.
  */
 object WhisperDecoding {
     const val BEAM_SIZE = 1
@@ -59,7 +61,7 @@ object WhisperDecoding {
 
     /**
      * Threads = the phone's fast cores. Big.LITTLE chips (e.g. 1 prime + 4 performance + 3
-     * efficiency cores) get slower when whisper's threads also wait on efficiency cores.
+     * efficiency cores) get slower when the threads also wait on efficiency cores.
      */
     fun threadsFor(coreMaxFreqKhz: List<Long>): Int {
         val known = coreMaxFreqKhz.filter { it > 0 }

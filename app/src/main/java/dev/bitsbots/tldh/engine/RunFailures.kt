@@ -2,8 +2,14 @@ package dev.bitsbots.tldh.engine
 
 import android.media.MediaCodec
 import dev.bitsbots.tldh.job.JobStorageException
-import dev.bitsbots.tldh.transcription.WhisperExitException
-import dev.bitsbots.tldh.transcription.WhisperTimeoutException
+import dev.bitsbots.tldh.transcription.ModelDownloadException
+import dev.bitsbots.tldh.transcription.RecognizerExitException
+import dev.bitsbots.tldh.transcription.RecognizerOutputException
+import dev.bitsbots.tldh.transcription.RecognizerTimeoutException
+import java.io.IOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 /** Why a voice note is not done yet, in the user's words. [detail] is the technical reason for bug reports, one short line. */
 data class RunProblem(val headline: String, val message: String, val detail: String? = null)
@@ -30,22 +36,35 @@ object RunFailures {
 
     fun describe(error: Throwable): RunProblem {
         val causes = causes(error)
-        val whisperExit = causes.firstNotNullOfOrNull { it as? WhisperExitException }
+        val exit = causes.firstNotNullOfOrNull { it as? RecognizerExitException }
         val (headline, message) = when {
             causes.any { isStorageFull(it) } ->
                 "Zu wenig Speicherplatz" to "Auf dem Handy ist nicht genug Speicher frei, um die Sprachnachricht zu verarbeiten. Gib etwas Platz frei und versuche es dann erneut."
             causes.any { it is JobStorageException } ->
                 "Speichern nicht möglich" to "tl;dh konnte seine Arbeitsdaten nicht auf dem Handy ablegen. Prüfe den freien Speicherplatz und versuche es dann erneut."
-            causes.any { it is OutOfMemoryError } || whisperExit?.exitCode == EXIT_SIGKILL ->
+            causes.any { it is OutOfMemoryError } || exit?.exitCode == EXIT_SIGKILL ->
                 "Erkennung abgebrochen" to "Die Erkennung wurde beendet, wahrscheinlich war der Arbeitsspeicher knapp. Schließe andere Apps und versuche es dann erneut."
-            causes.any { it is WhisperTimeoutException } ->
+            causes.any { it is RecognizerTimeoutException } ->
                 "Erkennung abgebrochen" to "Die Erkennung hat zu lange gedauert und wurde beendet. Lass tl;dh beim nächsten Versuch am besten geöffnet."
-            whisperExit != null ->
+            exit != null || causes.any { it is RecognizerOutputException } ->
                 "Erkennung abgebrochen" to "Die Spracherkennung wurde unerwartet beendet. Versuche es noch einmal."
             else ->
                 "Das hat nicht geklappt" to "Beim Verarbeiten ist ein Fehler aufgetreten. Versuche es noch einmal."
         }
         return RunProblem(headline, message, technicalReason(error, causes))
+    }
+
+    /** What went wrong with a model download, as one line for the setup, the settings and the start screen. */
+    fun describeDownload(error: Throwable): String {
+        val causes = causes(error)
+        return when {
+            causes.any { isStorageFull(it) } -> "Zu wenig Speicherplatz. Gib etwas Platz frei und versuche es dann erneut."
+            error is ModelDownloadException -> error.message.orEmpty()
+            causes.any { it is UnknownHostException || it is SocketException || it is SocketTimeoutException } ->
+                "Keine Verbindung. Prüfe dein Internet und versuche es noch einmal."
+            causes.any { it is IOException } -> "Der Download wurde unterbrochen. Versuche es noch einmal."
+            else -> "Der Download hat nicht geklappt. Versuche es noch einmal."
+        }
     }
 
     /**
@@ -55,8 +74,8 @@ object RunFailures {
     private fun technicalReason(error: Throwable, causes: List<Throwable>): String? =
         causes.firstNotNullOfOrNull { cause ->
             when {
-                cause is WhisperExitException -> "Erkennung beendet, Code ${cause.exitCode}"
-                cause is WhisperTimeoutException || cause is JobStorageException -> cause.message
+                cause is RecognizerExitException -> "Erkennung beendet, Code ${cause.exitCode}"
+                cause is RecognizerTimeoutException || cause is RecognizerOutputException || cause is JobStorageException -> cause.message
                 cause is MediaCodec.CodecException -> "Audiodecoder, Code ${cause.errorCode}"
                 isStorageFull(cause) -> "Speicher voll"
                 else -> null

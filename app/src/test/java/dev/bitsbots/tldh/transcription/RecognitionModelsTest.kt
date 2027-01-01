@@ -1,0 +1,62 @@
+package dev.bitsbots.tldh.transcription
+
+import dev.bitsbots.tldh.ui.ModelDownload
+import dev.bitsbots.tldh.ui.ModelUiState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RecognitionModelsTest {
+    private val profile = DeviceProfile(16L shl 30, CpuFeatures(dotProd = true, fp16 = true), arm64 = true)
+
+    @Test
+    fun quickComesFromAPinnedRevisionAndNamesItsSize() {
+        TinyAsrGerman.files.forEach { file ->
+            assertTrue(file.url.startsWith("https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/"))
+            assertEquals(64, file.sha256.length)
+            assertEquals(64, file.packed!!.sha256.length)
+        }
+        assertEquals("34 MB", TinyAsrGerman.downloadLabel)
+        assertEquals("39 MB", TinyAsrGerman.storageLabel)
+        assertEquals("60 MB", WhisperModelCatalog.base.downloadLabel)
+    }
+
+    /** Stored in settings and open jobs on people's phones. */
+    @Test
+    fun idsStayAsTheyAre() {
+        assertEquals(listOf("tinyasr-fr-de", "base-q5_1", "small-q5_1"), RecognitionModels.all.map { it.id })
+        assertSame(TinyAsrGerman, RecognitionModels.byId("tinyasr-fr-de"))
+        assertNull(RecognitionModels.byId("something-else"))
+        assertNull(RecognitionModels.byId(null))
+    }
+
+    @Test
+    fun quickIsRecommendedOnEveryPhoneThatHasIt() {
+        assertSame(TinyAsrGerman, RecognitionModels.recommendedFor(RecognitionModels.all, profile))
+        assertSame(TinyAsrGerman, RecognitionModels.recommendedFor(RecognitionModels.all, profile.copy(totalRamBytes = 2L shl 30)))
+        assertEquals(WhisperModelCatalog.small, RecognitionModels.recommendedFor(WhisperModelCatalog.models, profile))
+    }
+
+    private fun state(active: RecognitionModel?, vararg installed: RecognitionModel) =
+        ModelUiState(RecognitionModels.all, TinyAsrGerman, installed.toList(), active, download = null, error = null)
+
+    @Test
+    fun onlyWhisperUsersWithoutQuickGetItSuggested() {
+        val base = WhisperModelCatalog.base
+        assertTrue(state(base, base).suggestsQuick)
+        assertFalse("new installation", state(null).suggestsQuick)
+        assertFalse("went back to Whisper", state(base, TinyAsrGerman, base).suggestsQuick)
+        assertFalse(state(TinyAsrGerman, TinyAsrGerman, base).suggestsQuick)
+        assertFalse(state(base, base).copy(download = ModelDownload(TinyAsrGerman, 0f)).suggestsQuick)
+        assertFalse("not in this build", state(base, base).copy(offered = WhisperModelCatalog.models).suggestsQuick)
+    }
+
+    @Test
+    fun unusedModelsAreTheInstalledOnesExceptTheActive() {
+        assertEquals(WhisperModelCatalog.models, state(TinyAsrGerman, TinyAsrGerman, WhisperModelCatalog.base, WhisperModelCatalog.small).unused)
+        assertTrue(state(TinyAsrGerman, TinyAsrGerman).unused.isEmpty())
+    }
+}

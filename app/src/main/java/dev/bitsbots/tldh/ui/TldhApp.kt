@@ -31,10 +31,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bitsbots.tldh.analysis.ReplyTone
 import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.share.SharedAudio
+import dev.bitsbots.tldh.transcription.TinyAsrGerman
+import dev.bitsbots.tldh.transcription.downloadLabel
 import dev.bitsbots.tldh.ui.screens.ConfirmDialog
 import dev.bitsbots.tldh.ui.screens.ErrorScreen
 import dev.bitsbots.tldh.ui.screens.InterruptedScreen
 import dev.bitsbots.tldh.ui.screens.ProcessingScreen
+import dev.bitsbots.tldh.ui.screens.QuickOffer
 import dev.bitsbots.tldh.ui.screens.RecognitionStatus
 import dev.bitsbots.tldh.ui.screens.ResultScreen
 import dev.bitsbots.tldh.ui.screens.SettingsScreen
@@ -50,6 +53,7 @@ private const val PREFS = "tldh_settings"
 private const val KEY_TONE = "reply_tone"
 private const val KEY_MARK_UNCERTAIN = "mark_uncertain"
 private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
+private const val KEY_QUICK_OFFER_DISMISSED = "quick_offer_dismissed"
 private const val RESULT_SETTLED_MS = 1000L
 
 /** What is on screen: the settings page or the current step of the voice-note flow. */
@@ -177,8 +181,22 @@ fun TldhApp(
     val recognition = when {
         !models.runtimeAvailable -> RecognitionStatus("Nicht verfügbar", StatusTone.Unavailable)
         models.download != null -> RecognitionStatus("Wird geladen · ${((models.download?.progress ?: 0f) * 100).toInt()} %", StatusTone.Busy)
-        else -> models.active?.let { RecognitionStatus("${it.displayName} · bereit", StatusTone.Ready) }
+        else -> models.active?.let { RecognitionStatus("${it.qualityLabel} · bereit", StatusTone.Ready) }
             ?: RecognitionStatus("Nicht eingerichtet", StatusTone.Attention)
+    }
+    var quickOfferDismissed by remember { mutableStateOf(prefs.getBoolean(KEY_QUICK_OFFER_DISMISSED, false)) }
+    val quickOffer = if (models.suggestsQuick && !quickOfferDismissed) {
+        QuickOffer(
+            size = TinyAsrGerman.downloadLabel,
+            error = models.error,
+            onLoad = { engine.downloadModel(TinyAsrGerman) },
+            onDismiss = {
+                quickOfferDismissed = true
+                prefs.edit().putBoolean(KEY_QUICK_OFFER_DISMISSED, true).apply()
+            }
+        )
+    } else {
+        null
     }
 
     AnimatedContent(
@@ -202,7 +220,7 @@ fun TldhApp(
             Screen.Settings -> SettingsScreen(
                 models = models,
                 onSelectModel = { spec -> if (spec in models.installed) engine.activateModel(spec) else engine.downloadModel(spec) },
-                onDeleteModels = { engine.deleteModels() },
+                onDeleteModels = { engine.deleteModels(it) },
                 autoThreads = engine.autoThreads,
                 threadChoice = threadChoice,
                 onThreadChoice = { engine.setThreadChoice(it) },
@@ -223,6 +241,7 @@ fun TldhApp(
             is Screen.Flow -> when (val state = screen.state) {
                 TldhUiState.Idle -> StartScreen(
                     recognition = recognition,
+                    quickOffer = quickOffer,
                     toast = toast,
                     onOpenFile = { openFile() },
                     onOpenSettings = { showSettings = true }

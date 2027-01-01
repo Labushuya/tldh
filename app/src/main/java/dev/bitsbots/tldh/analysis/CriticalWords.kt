@@ -9,6 +9,9 @@ enum class CriticalCategory(val label: String) {
     VERNEINUNG("Verneinung"),
     ZEIT("Zeit/Datum"),
     ZAHL("Zahl/Betrag"),
+
+    /** Units of time. They say whether "halb acht" was a time of day or "halb" an hour. */
+    DAUER("Dauer"),
     BEDINGUNG("Bedingung"),
     MODAL("Muss/Kann")
 }
@@ -70,9 +73,15 @@ object CriticalWordDetector {
         "kommenden", "spätestens", "frühestens", "pünktlich"
     )
     private val numberWords = setOf(
-        "null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf",
+        "null", "eins", "zwei", "zwo", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf",
         "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn", "achtzehn", "neunzehn",
-        "hundert", "tausend", "million", "millionen", "euro", "€", "cent", "prozent", "%", "doppelt", "hälfte"
+        "hundert", "tausend", "million", "millionen", "euro", "€", "cent", "prozent", "%", "doppelt", "hälfte",
+        "halbe", "halben", "halber", "halbes", "anderthalb", "dreiviertel"
+    )
+    private val halves = Regex("""^\p{L}+einhalb$""")
+    private val durations = setOf(
+        "sekunde", "sekunden", "minute", "minuten", "stunde", "stunden", "viertelstunde", "dreiviertelstunde",
+        "tage", "tagen", "wochen", "monat", "monate", "monaten", "jahr", "jahre", "jahren"
     )
     private val tens = Regex("""^((ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)und)?(zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig)$""")
     private val largeNumber = Regex("""^\p{L}*(hundert|tausend)\p{L}*$""")
@@ -89,7 +98,8 @@ object CriticalWordDetector {
         return when {
             token in negations -> CriticalCategory.VERNEINUNG
             token in times || token.contains(':') && token.any { it.isDigit() } -> CriticalCategory.ZEIT
-            token.any { it.isDigit() } || token in numberWords || tens.matches(token) || largeNumber.matches(token) -> CriticalCategory.ZAHL
+            token.any { it.isDigit() } || token in numberWords || tens.matches(token) || halves.matches(token) || largeNumber.matches(token) -> CriticalCategory.ZAHL
+            token in durations -> CriticalCategory.DAUER
             token in conditions -> CriticalCategory.BEDINGUNG
             token in modals -> CriticalCategory.MODAL
             else -> null
@@ -107,9 +117,16 @@ object CriticalWordDetector {
         }
     }
 
-    /** Critical words recognized with low confidence: the ones the user should check by ear. */
+    /**
+     * Critical words recognized with low confidence: the ones the user should check by ear. Times,
+     * numbers and negations come first. They change what was agreed, and the list shows only its start.
+     */
     fun uncertain(findings: List<CriticalFinding>): List<CriticalFinding> =
         findings
             .filter { it.word.confidence != ConfidenceLevel.SICHER }
-            .sortedWith(compareBy<CriticalFinding> { it.word.confidence != ConfidenceLevel.SEHR_UNSICHER }.thenBy { it.wordIndex })
+            .sortedWith(
+                compareBy<CriticalFinding> { it.category == CriticalCategory.BEDINGUNG || it.category == CriticalCategory.MODAL }
+                    .thenBy { it.word.confidence != ConfidenceLevel.SEHR_UNSICHER }
+                    .thenBy { it.wordIndex }
+            )
 }

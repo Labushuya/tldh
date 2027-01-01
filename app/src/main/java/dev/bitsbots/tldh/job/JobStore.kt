@@ -94,6 +94,16 @@ class JobStore(
         return dir.renameTo(File(root, "$TRASH_PREFIX$id-${UUID.randomUUID()}"))
     }
 
+    /**
+     * Before a run: removes what an earlier one left in the job folder because the app died, whichever
+     * recognizer it was. Only the state and the working copy of the audio stay. Blocking.
+     */
+    fun removeRunFiles(id: String) {
+        dirOf(id).listFiles().orEmpty()
+            .filter { it.name !in setOf(PCM_NAME, STATE_NAME, STATE_TMP) }
+            .forEach { JobFileGuard.delete(dirOf(id), it) }
+    }
+
     /** Deletes a job folder through the guard. Blocking. */
     fun discard(id: String): Boolean = JobFileGuard.delete(root, dirOf(id))
 

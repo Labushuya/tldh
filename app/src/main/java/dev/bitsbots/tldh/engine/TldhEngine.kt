@@ -18,15 +18,18 @@ import dev.bitsbots.tldh.job.RecoveryAction
 import dev.bitsbots.tldh.summarization.RuleBasedSummaryEngine
 import dev.bitsbots.tldh.transcription.DeviceProfiler
 import dev.bitsbots.tldh.transcription.PcmAudioPreparer
+import dev.bitsbots.tldh.transcription.RecognitionEngine
+import dev.bitsbots.tldh.transcription.RecognitionListener
+import dev.bitsbots.tldh.transcription.RecognitionModel
+import dev.bitsbots.tldh.transcription.RecognitionModelStore
+import dev.bitsbots.tldh.transcription.RecognitionModels
+import dev.bitsbots.tldh.transcription.RecognitionRequest
+import dev.bitsbots.tldh.transcription.Recognizers
 import dev.bitsbots.tldh.transcription.RunDiagnostics
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.TranscriptionStatus
-import dev.bitsbots.tldh.transcription.WhisperCliTranscriber
 import dev.bitsbots.tldh.transcription.WhisperDecoding
-import dev.bitsbots.tldh.transcription.WhisperModelCatalog
-import dev.bitsbots.tldh.transcription.WhisperModelSpec
-import dev.bitsbots.tldh.transcription.WhisperModelStore
-import dev.bitsbots.tldh.transcription.WhisperRuntimeLocator
+import dev.bitsbots.tldh.transcription.downloadLabel
 import dev.bitsbots.tldh.ui.AudioOrigin
 import dev.bitsbots.tldh.ui.ModelDownload
 import dev.bitsbots.tldh.ui.ModelUiState
@@ -89,10 +92,10 @@ data class WorkStatus(
 class TldhEngine private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val jobStore = JobStore(File(context.noBackupFilesDir, JOBS_DIR))
-    private val modelStore = WhisperModelStore(context)
+    private val modelStore = RecognitionModelStore(context)
     private val deviceProfile = DeviceProfiler.read(context)
-    private val runtime = WhisperRuntimeLocator.locate(context, deviceProfile.cpu)
-    private val recommendedModel = WhisperModelCatalog.recommendedFor(deviceProfile)
+    private val recognizers = Recognizers.locate(context, deviceProfile.cpu)
+    private val offeredModels = RecognitionModels.all.filter { it.engine in recognizers }
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** Threads for this phone's fast cores; the user can pick fewer for testing. */
@@ -105,10 +108,10 @@ class TldhEngine private constructor(private val context: Context) {
 
     private val _models = MutableStateFlow(
         ModelUiState(
-            runtimeAvailable = runtime != null,
-            recommended = recommendedModel,
-            installed = modelStore.installedModels(),
-            active = modelStore.activeModel(),
+            offered = offeredModels,
+            recommended = RecognitionModels.recommendedFor(offeredModels, deviceProfile),
+            installed = modelStore.installed(offeredModels),
+            active = modelStore.active(offeredModels),
             download = null,
             error = null
         )
@@ -193,7 +196,7 @@ class TldhEngine private constructor(private val context: Context) {
         endActiveJob()
         newNoteWaiting = false
         _toast.value = null
-        if (runtime == null) {
+        if (recognizers.isEmpty()) {
             _flow.value = notPossibleHere()
             return
         }
@@ -242,7 +245,7 @@ class TldhEngine private constructor(private val context: Context) {
         unprepared = null
         val prepareMs = SystemClock.elapsedRealtime() - prepareStarted
         val model = _models.value.active ?: return TldhUiState.NeedsModel
-        return runTranscription(countAttempt(ready), model, token, prepareMs)
+        return runTranscription(countAttempt(ready, model), model, token, prepareMs)
     }
 
     /**
@@ -262,32 +265,32 @@ class TldhEngine private constructor(private val context: Context) {
     }
 
     /**
-     * Stores that whisper is about to run, before anything of the run starts: if the app dies from
-     * here on, the next start knows and does not repeat it forever.
+     * Stores that the recognition is about to run and with which model, before anything of the run
+     * starts: if the app dies from here on, the next start knows and does not repeat it forever.
      */
-    private suspend fun countAttempt(record: JobRecord): JobRecord {
-        val counted = record.copy(status = JobStatus.TRANSCRIBING, attempts = record.attempts + 1)
+    private suspend fun countAttempt(record: JobRecord, model: RecognitionModel): JobRecord {
+        val counted = record.copy(status = JobStatus.TRANSCRIBING, attempts = record.attempts + 1, modelId = model.id)
         withContext(Dispatchers.IO) { jobStore.write(counted) }
         activeRecord = counted
         return counted
     }
 
     /** Transcribes the working copy of a job counted by [countAttempt]. Used for new and restored jobs. */
-    private suspend fun runTranscription(start: JobRecord, model: WhisperModelSpec, token: Int, prepareMs: Long?): TldhUiState.Result {
-        val whisper = requireNotNull(runtime)
-        val meta = requireNotNull(start.meta)
-        val metadata = meta.toAudioMetadata()
-        val workDir = jobStore.dirOf(start.id)
+    private suspend fun runTranscription(start: JobRecord, model: RecognitionModel, token: Int, prepareMs: Long?): TldhUiState.Result {
+        val recognizer = recognizers.getValue(model.engine)
         val pcm = jobStore.pcmFileOf(start.id)
         val levels = withContext(Dispatchers.IO) {
+            jobStore.removeRunFiles(start.id)
             runCatching { WaveformSampler.levels(pcm, WAVEFORM_BARS) }.getOrDefault(emptyList())
         }
-        updateProcessing(token) { it.copy(stage = ProcessingStage.Transcribe, prepareMs = prepareMs, levels = levels, progress = 0) }
+        updateProcessing(token) {
+            it.copy(stage = ProcessingStage.Transcribe, prepareMs = prepareMs, levels = levels, progress = 0, windowMs = model.engine.windowMs)
+        }
 
         val threadChoice = _threadChoice.value
         val threads = WhisperDecoding.resolveThreads(threadChoice, autoThreads)
         val transcribeStarted = SystemClock.elapsedRealtime()
-        // Measures display/app state, cores and clock while whisper runs, so a slow run can be
+        // Measures display/app state, cores and clock while the recognizer runs, so a slow run can be
         // explained from the technical details instead of guessed at.
         val probe = withContext(Dispatchers.IO) { PerformanceProbe(context) { uiVisible }.also { it.sample(0) } }
         val lastProgress = AtomicInteger(0)
@@ -299,23 +302,28 @@ class TldhEngine private constructor(private val context: Context) {
                 }
             }
             try {
-                WhisperCliTranscriber(whisper).transcribe(
-                    pcmFile = pcm,
-                    sampleRate = start.sampleRate,
-                    model = modelStore.modelFile(model),
-                    workDir = workDir,
-                    audioDurationMs = metadata.durationMs,
-                    threads = threads,
-                    onStarted = { process -> probe.pid = PerformanceProbe.pidOf(process, whisper.executable) },
-                    onSegment = { segment -> updateProcessing(token) { it.copy(liveText = (it.liveText + " " + segment).trim()) } }
-                ) { progress ->
-                    if (BuildConfig.DEBUG) Log.d(PerformanceProbe.TAG, "t=${SystemClock.elapsedRealtime()} whisper progress $progress")
-                    lastProgress.set(progress)
-                    // A sample right at the step, so the window's time is known exactly.
-                    probe.sample(progress)
-                    val elapsed = SystemClock.elapsedRealtime() - transcribeStarted
-                    updateProcessing(token) { it.copy(progress = progress, remainingSeconds = UiText.estimateRemainingSeconds(progress, elapsed)) }
-                }
+                recognizer.recognize(
+                    RecognitionRequest(
+                        pcmFile = pcm,
+                        sampleRate = start.sampleRate,
+                        modelFiles = modelStore.filesOf(model),
+                        workDir = jobStore.dirOf(start.id),
+                        threads = threads
+                    ),
+                    RecognitionListener(
+                        onStarted = { process -> probe.pid = PerformanceProbe.pidOf(process, recognizer.executable) },
+                        onText = { text -> updateProcessing(token) { it.copy(liveText = (it.liveText + " " + text).trim()) } },
+                        onProgress = { reported ->
+                            if (BuildConfig.DEBUG) Log.d(PerformanceProbe.TAG, "t=${SystemClock.elapsedRealtime()} ${model.engine.label} progress $reported")
+                            // The bar never goes back.
+                            val progress = lastProgress.accumulateAndGet(reported, ::maxOf)
+                            // A sample right at the step, so the window's time is known exactly.
+                            probe.sample(progress)
+                            val remaining = UiText.estimateRemainingSeconds(progress, SystemClock.elapsedRealtime() - transcribeStarted)
+                            updateProcessing(token) { it.copy(progress = progress, remainingSeconds = UiText.steadyRemaining(it.remainingSeconds, remaining)) }
+                        }
+                    )
+                )
             } finally {
                 sampler.cancel()
             }
@@ -324,13 +332,18 @@ class TldhEngine private constructor(private val context: Context) {
             probe.sample(100)
             val pcmDurationMs = pcm.length() / 2 * 1000 / start.sampleRate
             val samples = probe.samples()
-            RunDiagnostics.describe(RunDiagnostics.summarize(samples, pcmDurationMs), probe.clusters, RunDiagnostics.gapMs(samples))
+            RunDiagnostics.describe(
+                RunDiagnostics.summarize(samples, pcmDurationMs),
+                probe.clusters,
+                RunDiagnostics.gapMs(samples),
+                model.engine.label
+            )
         }
         updateProcessing(token) { it.copy(stage = ProcessingStage.Summarize, progress = 100) }
         val summarizeStarted = SystemClock.elapsedRealtime()
 
-        val modelName = "${model.displayName} (${model.qualityLabel}) · ${whisper.variant} · $threads Threads " +
-            (if (threadChoice == WhisperDecoding.AUTO || threads != threadChoice) "(automatisch)" else "(manuell)") + " · greedy"
+        val modelName = "${model.displayName} (${model.qualityLabel}) · ${recognizer.details} · $threads Threads " +
+            (if (threadChoice == WhisperDecoding.AUTO || threads != threadChoice) "(automatisch)" else "(manuell)")
         val resultSubtitle = listOfNotNull(start.subtitle, UiText.transcribedIn(run.elapsedMs)).joinToString(" · ")
         val record = start.copy(
             status = JobStatus.DONE,
@@ -371,7 +384,9 @@ class TldhEngine private constructor(private val context: Context) {
         val outcome = TranscriptionOutcome(
             status = if (blank) TranscriptionStatus.FAILED else TranscriptionStatus.COMPLETED,
             transcript = record.transcript?.takeIf { it.isNotBlank() },
-            message = if (blank) "Whisper hat in dieser Audio keine Sprache erkannt." else "Lokal transkribiert.",
+            message = if (blank) "In dieser Aufnahme wurde keine Sprache erkannt." else "Lokal transkribiert.",
+            // Jobs from before the model was stored were all done by Whisper.
+            engine = (RecognitionModels.byId(record.modelId)?.engine ?: RecognitionEngine.WHISPER).label,
             elapsedMs = record.elapsedMs,
             modelName = record.modelName,
             words = record.words,
@@ -430,13 +445,17 @@ class TldhEngine private constructor(private val context: Context) {
     private fun interrupted(record: JobRecord?, problem: RunProblem) =
         TldhUiState.Interrupted(title = record?.title ?: unprepared?.let { UiText.title(it.origin) }.orEmpty(), problem = problem)
 
-    /** Transcribes a stored job again, from its working copy. */
+    /**
+     * Transcribes a stored job again, from its working copy and with the model it was started with. If
+     * that is gone, the user chooses in the setup.
+     */
     private suspend fun resumeJob(record: JobRecord) {
-        if (runtime == null) {
+        if (recognizers.isEmpty()) {
             _flow.value = notPossibleHere()
             return
         }
-        val model = _models.value.active
+        val models = _models.value
+        val model = if (record.modelId == null) models.active else models.installed.firstOrNull { it.id == record.modelId }
         if (model == null) {
             _flow.value = TldhUiState.NeedsModel
             return
@@ -444,7 +463,7 @@ class TldhEngine private constructor(private val context: Context) {
         // Counted before the screen changes and the service starts, so a crash in either counts too.
         // Without a stored count nothing starts: it could repeat on every start.
         val counted = try {
-            countAttempt(record)
+            countAttempt(record, model)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -570,7 +589,7 @@ class TldhEngine private constructor(private val context: Context) {
         endSession(TOAST_DISCARDED)
     }
 
-    /** Thread-safe: whisper reports progress and segments from its reader threads. */
+    /** Thread-safe: recognizers report progress and text from threads of their own. */
     private fun updateProcessing(token: Int, change: (ProcessingInfo) -> ProcessingInfo) {
         _flow.update { current ->
             if (current is TldhUiState.Processing && current.info.token == token) TldhUiState.Processing(change(current.info)) else current
@@ -610,32 +629,32 @@ class TldhEngine private constructor(private val context: Context) {
         prefs.edit().putInt(KEY_THREADS, choice).apply()
     }
 
-    fun activateModel(spec: WhisperModelSpec) {
-        modelStore.setActiveModel(spec)
+    fun activateModel(spec: RecognitionModel) {
+        modelStore.setActive(spec)
         _models.update { it.copy(active = spec, error = null) }
     }
 
-    fun useInstalledModel(spec: WhisperModelSpec) {
+    fun useInstalledModel(spec: RecognitionModel) {
         activateModel(spec)
         continueAfterSetup()
     }
 
-    fun deleteModels() {
+    fun deleteModels(models: List<RecognitionModel>) {
         if (_models.value.download != null) return
         scope.launch(Dispatchers.IO) {
-            WhisperModelCatalog.models.forEach { modelStore.delete(it) }
+            models.forEach { modelStore.delete(it) }
             rereadModels()
         }
     }
 
     /** Looks at the model files again. Blocking: call from Dispatchers.IO. */
     private fun rereadModels() {
-        val installed = modelStore.installedModels()
-        val active = modelStore.activeModel()
+        val installed = modelStore.installed(offeredModels)
+        val active = modelStore.active(offeredModels)
         _models.update { it.copy(installed = installed, active = active) }
     }
 
-    fun downloadModel(spec: WhisperModelSpec) {
+    fun downloadModel(spec: RecognitionModel) {
         if (_models.value.download != null) return
         _models.update { it.copy(download = ModelDownload(spec, 0f), error = null) }
         startWorkService()
@@ -646,7 +665,7 @@ class TldhEngine private constructor(private val context: Context) {
                         _models.update { models -> if (models.download?.spec == spec) models.copy(download = ModelDownload(spec, progress)) else models }
                     }
                 }
-                modelStore.setActiveModel(spec)
+                modelStore.setActive(spec)
                 withContext(Dispatchers.IO) { rereadModels() }
                 _models.update { it.copy(download = null) }
                 continueAfterSetup()
@@ -656,7 +675,8 @@ class TldhEngine private constructor(private val context: Context) {
                 withContext(NonCancellable + Dispatchers.IO) { rereadModels() }
                 throw cancelled
             } catch (error: Throwable) {
-                _models.update { it.copy(download = null, error = error.message ?: "Modell-Download fehlgeschlagen.") }
+                Log.w(TAG, "Model download failed", error)
+                _models.update { it.copy(download = null, error = RunFailures.describeDownload(error)) }
             }
         }
     }
@@ -666,11 +686,11 @@ class TldhEngine private constructor(private val context: Context) {
         if (_flow.value == TldhUiState.NeedsModel) endSession(TOAST_DISCARDED)
     }
 
-    /** After setup: continue with the voice note that is waiting for the model. */
+    /** After setup: continue with the voice note that is waiting, with the model just chosen. */
     private fun continueAfterSetup() {
         val record = activeRecord ?: return
         if (_flow.value == TldhUiState.NeedsModel && processingJob?.isActive != true) {
-            processingJob = scope.launch { resumeJob(record) }
+            processingJob = scope.launch { resumeJob(record.copy(modelId = null)) }
         }
     }
 
@@ -698,7 +718,7 @@ class TldhEngine private constructor(private val context: Context) {
         }
         models.download?.let { download ->
             val percent = (download.progress * 100).toInt()
-            return WorkStatus("$percent % geladen", "Erkennungsmodell, ${download.spec.sizeLabel}", percent, false)
+            return WorkStatus("$percent % geladen", "Erkennungsmodell, ${download.spec.downloadLabel}", percent, false)
         }
         if (update is UpdateUiState.Downloading) {
             val percent = (update.progress * 100).toInt()

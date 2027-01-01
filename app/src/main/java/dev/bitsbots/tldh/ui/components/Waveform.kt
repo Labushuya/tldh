@@ -88,8 +88,8 @@ fun BreathingWaveform(modifier: Modifier = Modifier) {
 
 /**
  * Processing waveform from the real loudness of the voice note, as "long story, short" in motion:
- * transcribed audio is squeezed into a dense glowing strip, so the line gets shorter as whisper
- * advances; the 30 s window whisper is working on shimmers; a blinking frontier marks the position.
+ * transcribed audio is squeezed into a dense glowing strip, so the line gets shorter as the recognition
+ * advances; the [windowMs] it is working on shimmer; a blinking frontier marks the position.
  * When [finishing], the strip contracts into the tl;dh mark (three bars and a dot).
  */
 @Composable
@@ -98,6 +98,7 @@ fun ProgressWaveform(
     progress: Float,
     modifier: Modifier = Modifier,
     durationMs: Long? = null,
+    windowMs: Int = 30_000,
     finishing: Boolean = false
 ) {
     val reduced = LocalReducedMotion.current
@@ -154,8 +155,8 @@ fun ProgressWaveform(
             minHeight + range * level
         }
         val frame = CompressionLayout.frame(heights, animatedProgress, morph, size.width, sizes)
-        // whisper decodes in 30 s windows: the bars of the window in progress shimmer.
-        val windowBars = durationMs?.takeIf { it > 0 }?.let { (count * 30_000f / it).coerceAtLeast(1f) } ?: 0f
+        // Recognizers work window by window: the bars of the one in progress shimmer.
+        val windowBars = durationMs?.takeIf { it > 0 }?.let { (count * windowMs.toFloat() / it).coerceAtLeast(1f) } ?: 0f
         val windowStart = animatedProgress * count
         val centerY = size.height / 2f
         frame.bars.forEachIndexed { i, bar ->

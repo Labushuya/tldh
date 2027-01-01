@@ -4,7 +4,10 @@ import dev.bitsbots.tldh.engine.RunProblem
 import dev.bitsbots.tldh.share.SharedAudio
 import dev.bitsbots.tldh.summarization.AudioSummary
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
-import dev.bitsbots.tldh.transcription.WhisperModelSpec
+import dev.bitsbots.tldh.transcription.RecognitionEngine
+import dev.bitsbots.tldh.transcription.RecognitionModel
+import dev.bitsbots.tldh.transcription.TinyAsrGerman
+import dev.bitsbots.tldh.transcription.storageBytes
 
 /** Audio shared into tl;dh or picked by the user, not decoded yet. */
 data class PendingAudio(val audio: SharedAudio, val origin: AudioOrigin)
@@ -22,7 +25,9 @@ data class ProcessingInfo(
     val remainingSeconds: Int? = null,
     val levels: List<Float> = emptyList(),
     val liveText: String = "",
-    val durationMs: Long? = null
+    val durationMs: Long? = null,
+    /** How much audio the recognizer works on at once. */
+    val windowMs: Int = 30_000
 )
 
 sealed interface TldhUiState {
@@ -45,15 +50,24 @@ sealed interface TldhUiState {
     data class Interrupted(val title: String, val problem: RunProblem) : TldhUiState
 }
 
-data class ModelDownload(val spec: WhisperModelSpec, val progress: Float)
+data class ModelDownload(val spec: RecognitionModel, val progress: Float)
 
 data class ModelUiState(
-    val runtimeAvailable: Boolean,
-    val recommended: WhisperModelSpec,
-    val installed: List<WhisperModelSpec>,
-    val active: WhisperModelSpec?,
+    /** What this build can run on this phone; empty if nothing. */
+    val offered: List<RecognitionModel>,
+    val recommended: RecognitionModel,
+    val installed: List<RecognitionModel>,
+    val active: RecognitionModel?,
     val download: ModelDownload?,
     val error: String?
 ) {
-    val storageBytes: Long get() = installed.sumOf { it.sizeBytes }
+    val runtimeAvailable: Boolean get() = offered.isNotEmpty()
+    val storageBytes: Long get() = installed.sumOf { it.storageBytes }
+
+    /** Installed, but another model is in use: can be deleted without having to load anything again. */
+    val unused: List<RecognitionModel> get() = installed.filter { it != active }
+
+    /** Somebody who set up Whisper in an earlier version and does not have "Schnell" yet. */
+    val suggestsQuick: Boolean
+        get() = active?.engine == RecognitionEngine.WHISPER && TinyAsrGerman in offered && TinyAsrGerman !in installed && download == null
 }

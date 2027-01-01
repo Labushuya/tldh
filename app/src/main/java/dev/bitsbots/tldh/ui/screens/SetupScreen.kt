@@ -21,8 +21,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.bitsbots.tldh.engine.RunProblem
-import dev.bitsbots.tldh.transcription.WhisperModelCatalog
-import dev.bitsbots.tldh.transcription.WhisperModelSpec
+import dev.bitsbots.tldh.transcription.RecognitionModel
+import dev.bitsbots.tldh.transcription.RecognitionModels
+import dev.bitsbots.tldh.transcription.downloadLabel
 import dev.bitsbots.tldh.ui.ModelUiState
 import dev.bitsbots.tldh.ui.components.GlassScaffold
 import dev.bitsbots.tldh.ui.components.Group
@@ -38,12 +39,15 @@ import dev.bitsbots.tldh.ui.theme.tabular
 @Composable
 fun SetupScreen(
     models: ModelUiState,
-    onDownload: (WhisperModelSpec) -> Unit,
-    onUseInstalled: (WhisperModelSpec) -> Unit,
+    onDownload: (RecognitionModel) -> Unit,
+    onUseInstalled: (RecognitionModel) -> Unit,
     onClose: () -> Unit
 ) {
-    var selectedId by rememberSaveable { mutableStateOf(models.recommended.id) }
-    val selected = WhisperModelCatalog.byId(selectedId) ?: models.recommended
+    // Another model is installed, but the one this voice note was started with is gone. Decided once, so
+    // the text does not change while the first download ends.
+    val chooseAgain = rememberSaveable { models.active != null }
+    var selectedId by rememberSaveable { mutableStateOf((models.active ?: models.recommended).id) }
+    val selected = RecognitionModels.byId(selectedId) ?: models.recommended
     val download = models.download
     GlassScaffold(
         topBar = {
@@ -64,7 +68,7 @@ fun SetupScreen(
                     !models.runtimeAvailable -> OutlineButton(text = "Zurück", onClick = onClose, modifier = Modifier.fillMaxWidth())
                     download != null -> {
                         Text(
-                            "Wird geladen · ${(download.progress * 100).toInt()} % von ${download.spec.sizeLabel}",
+                            "Wird geladen · ${(download.progress * 100).toInt()} % von ${download.spec.downloadLabel}",
                             style = TldhType.Label.tabular()
                         )
                         LinearProgress(download.progress)
@@ -79,7 +83,7 @@ fun SetupScreen(
                         onClick = { onUseInstalled(selected) }
                     )
                     else -> PrimaryButton(
-                        text = "Laden und loslegen · ${selected.sizeLabel}",
+                        text = "Laden und loslegen · ${selected.downloadLabel}",
                         icon = TldhIcons.Download,
                         onClick = { onDownload(selected) }
                     )
@@ -92,10 +96,17 @@ fun SetupScreen(
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Einmal einrichten", style = TldhType.Headline, modifier = Modifier.semantics { heading() })
                 Text(
-                    "tl;dh erkennt Sprache direkt auf deinem Handy. Dafür braucht es einmalig ein Erkennungsmodell, danach läuft alles offline. " +
-                        "Deine Sprachnachricht ist übernommen und wartet so lange, höchstens 24 Stunden.",
+                    if (chooseAgain) "Erkennung wählen" else "Einmal einrichten",
+                    style = TldhType.Headline,
+                    modifier = Modifier.semantics { heading() }
+                )
+                Text(
+                    (if (chooseAgain) {
+                        "Die Erkennung, mit der diese Sprachnachricht begonnen hat, ist nicht mehr auf dem Handy. Wähle, womit tl;dh weitermacht. "
+                    } else {
+                        "tl;dh erkennt Sprache direkt auf deinem Handy. Dafür braucht es einmalig ein Erkennungsmodell, danach läuft alles offline. "
+                    }) + "Deine Sprachnachricht ist übernommen und wartet so lange, höchstens 24 Stunden.",
                     style = TldhType.Body,
                     color = TldhColors.TextMuted
                 )
@@ -114,7 +125,7 @@ fun SetupScreen(
                         selected = download?.spec ?: selected,
                         onSelect = { selectedId = it.id },
                         statusFor = { spec ->
-                            if (spec in models.installed) "Bereits geladen" to true else "${spec.sizeLabel} Download, einmalig" to false
+                            if (spec in models.installed) "Bereits geladen" to true else "${spec.downloadLabel} Download, einmalig" to false
                         }
                     )
                 }
@@ -123,7 +134,7 @@ fun SetupScreen(
                 IconRow(icon = TldhIcons.Warning, iconTint = TldhColors.Danger, title = message, modifier = Modifier.padding(horizontal = 0.dp))
             }
             Text(
-                "Tipp: Über WLAN laden. Die Empfehlung richtet sich nach Prozessor und Arbeitsspeicher deines Handys.",
+                "Tipp: Über WLAN laden. In den Einstellungen kannst du jederzeit wechseln.",
                 style = TldhType.Caption,
                 color = TldhColors.TextMuted,
                 modifier = Modifier.padding(horizontal = 4.dp)

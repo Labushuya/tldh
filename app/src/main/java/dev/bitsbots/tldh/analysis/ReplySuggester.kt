@@ -1,5 +1,6 @@
 package dev.bitsbots.tldh.analysis
 
+import dev.bitsbots.tldh.transcription.ConfidenceLevel
 import java.util.Locale
 
 enum class ReplyIntent(val label: String) {
@@ -27,7 +28,8 @@ data class ReplySuggestions(
 /**
  * Picks reply templates from what the voice note asks for. The rules look at the extracted
  * questions, requests and dates; the only content filled into a template is a time phrase taken
- * verbatim from the transcript, such as "am Samstag um 17 Uhr".
+ * verbatim from the transcript, such as "am Samstag um 17 Uhr". If it was not recognized for sure, the
+ * replies say "dann" instead: nobody should confirm a wrong time with one tap.
  */
 object ReplySuggester {
     private val wQuestionWords = setOf(
@@ -48,7 +50,7 @@ object ReplySuggester {
             analysis.sentences.any { it.lowercase(Locale.GERMAN).contains("danke") || it.lowercase(Locale.GERMAN).contains("vielen dank") } -> ReplyIntent.DANK
             else -> ReplyIntent.INFO
         }
-        val time = timeQuestion?.let { question -> timePhraseIn(question, analysis.datesAndNumbers) }
+        val time = timeQuestion?.let { question -> timePhraseIn(question, analysis.datesAndNumbers) }?.takeIf { it !in analysis.unsurePhrases }
         return ReplySuggestions(intent, ReplyTone.entries.associateWith { tone -> templates(intent, tone, time) })
     }
 
@@ -155,7 +157,7 @@ object NoteFormatter {
         appendLine(analysis.tldr)
         listOf(
             "Fragen" to analysis.questions,
-            "Termine & Zahlen" to analysis.datesAndNumbers,
+            "Termine & Zahlen" to analysis.datesAndNumbers.map { withUnsureHint(it, analysis.unsurePhrases) },
             "Aufgaben" to analysis.tasks
         ).filter { it.second.isNotEmpty() }.forEach { (title, items) ->
             appendLine()
@@ -163,4 +165,8 @@ object NoteFormatter {
             items.forEach { appendLine("• $it") }
         }
     }.trimEnd()
+
+    /** Copied text has no colors, so an unsure time or number says so in words. */
+    fun withUnsureHint(phrase: String, unsurePhrases: Map<String, ConfidenceLevel>): String =
+        if (phrase in unsurePhrases) "$phrase (unsicher erkannt)" else phrase
 }

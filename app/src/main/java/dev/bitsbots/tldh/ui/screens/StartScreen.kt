@@ -3,6 +3,8 @@ package dev.bitsbots.tldh.ui.screens
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -23,11 +25,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.bitsbots.tldh.ui.components.BreathingWaveform
+import dev.bitsbots.tldh.ui.components.GhostButton
 import dev.bitsbots.tldh.ui.components.GlassScaffold
 import dev.bitsbots.tldh.ui.components.GlassToast
 import dev.bitsbots.tldh.ui.components.Group
 import dev.bitsbots.tldh.ui.components.GroupDivider
 import dev.bitsbots.tldh.ui.components.IconRow
+import dev.bitsbots.tldh.ui.components.OutlineButton
 import dev.bitsbots.tldh.ui.components.Pill
 import dev.bitsbots.tldh.ui.components.PrimaryButton
 import dev.bitsbots.tldh.ui.components.RoundIconButton
@@ -42,9 +46,13 @@ enum class StatusTone { Ready, Attention, Busy, Unavailable }
 
 data class RecognitionStatus(val label: String, val tone: StatusTone)
 
+/** Offer of "Schnell" to users who set up another recognition in an earlier version. Nothing loads without a tap. */
+data class QuickOffer(val size: String, val error: String?, val onLoad: () -> Unit, val onDismiss: () -> Unit)
+
 @Composable
 fun StartScreen(
     recognition: RecognitionStatus,
+    quickOffer: QuickOffer?,
     toast: String?,
     onOpenFile: () -> Unit,
     onOpenSettings: () -> Unit
@@ -115,6 +123,7 @@ fun StartScreen(
                 )
             }
             BreathingWaveform()
+            quickOffer?.let { QuickOfferGroup(it) }
             Group {
                 Text(
                     "So geht's",
@@ -169,6 +178,34 @@ fun StartScreen(
                 )
                 GroupDivider(inset = 0.dp)
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuickOfferGroup(offer: QuickOffer) {
+    Group {
+        Column(
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("Neu: Schnell", style = TldhType.BodyStrong, modifier = Modifier.semantics { heading() })
+            Text(
+                "Auch lange Sprachnachrichten sind meist in Sekunden fertig. Nach dem Laden nutzt tl;dh „Schnell“, " +
+                    "zurückwechseln kannst du in den Einstellungen.",
+                style = TldhType.Small,
+                color = TldhColors.TextMuted
+            )
+            offer.error?.let { Text(it, style = TldhType.Small, color = TldhColors.Danger) }
+        }
+        FlowRow(
+            modifier = Modifier.padding(start = 20.dp, end = 12.dp, bottom = 14.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlineButton(text = "Laden · ${offer.size}", icon = TldhIcons.Download, onClick = offer.onLoad, height = 48.dp)
+            GhostButton(text = "Nicht jetzt", onClick = offer.onDismiss)
         }
     }
 }

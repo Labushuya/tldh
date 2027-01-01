@@ -1,5 +1,6 @@
 package dev.bitsbots.tldh.analysis
 
+import dev.bitsbots.tldh.transcription.ConfidenceLevel
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import java.util.Locale
 import kotlin.math.sqrt
@@ -9,10 +10,12 @@ data class TranscriptAnalysis(
     val questions: List<String>,
     val datesAndNumbers: List<String>,
     val tasks: List<String>,
-    /** Uncertain meaning-critical words, most uncertain first. */
+    /** Uncertain meaning-critical words, see [CriticalWordDetector.uncertain]. */
     val checks: List<CriticalFinding>,
     /** All sentences in transcript order, used by [ReplySuggester]. */
-    val sentences: List<String> = emptyList()
+    val sentences: List<String> = emptyList(),
+    /** How sure the least sure word is, for those [datesAndNumbers] with an unsure one. */
+    val unsurePhrases: Map<String, ConfidenceLevel> = emptyMap()
 )
 
 /**
@@ -68,13 +71,15 @@ object TranscriptAnalyzer {
             }
         }
 
+        val phrases = dateAndNumberPhrases(words, findings)
         return TranscriptAnalysis(
             tldr = tldr(sentences, words, findings),
             questions = questions.distinct().take(3),
-            datesAndNumbers = dateAndNumberPhrases(words, findings).take(5),
+            datesAndNumbers = phrases.keys.take(5),
             tasks = tasks.distinct().take(3),
             checks = CriticalWordDetector.uncertain(findings),
-            sentences = sentences.map { it.text.trim() }
+            sentences = sentences.map { it.text.trim() },
+            unsurePhrases = phrases.filterValues { it != ConfidenceLevel.SICHER }
         )
     }
 
@@ -128,11 +133,14 @@ object TranscriptAnalyzer {
         return if (text.length <= TLDR_MAX_CHARS) text else text.take(TLDR_MAX_CHARS - 1).trimEnd() + "…"
     }
 
-    /** Grows each time/number word into a short phrase such as "am Samstag um 17 Uhr" or "20 Euro". */
-    private fun dateAndNumberPhrases(words: List<TranscriptWord>, findings: List<CriticalFinding>): List<String> {
+    /**
+     * Grows each time/number word into a short phrase such as "am Samstag um 17 Uhr" or "20 Euro", with
+     * the confidence of its least sure word.
+     */
+    private fun dateAndNumberPhrases(words: List<TranscriptWord>, findings: List<CriticalFinding>): Map<String, ConfidenceLevel> {
         val anchors = findings.filter { it.category == CriticalCategory.ZEIT || it.category == CriticalCategory.ZAHL }.map { it.wordIndex }.toSet()
         fun token(i: Int) = Tokens.normalize(words[i].text)
-        val phrases = mutableListOf<String>()
+        val phrases = linkedMapOf<String, ConfidenceLevel>()
         var previousEnd = -1
         var index = 0
         while (index < words.size) {
@@ -152,14 +160,15 @@ object TranscriptAnalyzer {
                     else -> break
                 }
             }
-            phrases += (start..end).joinToString(" ") { words[it].text }.trimEnd(',', '.', '!', '?', ';', ':')
+            val phrase = (start..end).joinToString(" ") { words[it].text }.trimEnd(',', '.', '!', '?', ';', ':')
+            val confidence = (start..end).maxOf { words[it].confidence }
+            phrases[phrase] = phrases[phrase]?.let { maxOf(it, confidence) } ?: confidence
             previousEnd = end
             index = end + 1
         }
-        val unique = phrases.distinct()
         // Drop a phrase that is already part of a longer one ("Samstag" next to "am Samstag um 17 Uhr").
-        return unique.filter { phrase ->
-            unique.none { other -> other != phrase && " ${other.lowercase(Locale.GERMAN)} ".contains(" ${phrase.lowercase(Locale.GERMAN)} ") }
+        return phrases.filterKeys { phrase ->
+            phrases.keys.none { other -> other != phrase && " ${other.lowercase(Locale.GERMAN)} ".contains(" ${phrase.lowercase(Locale.GERMAN)} ") }
         }
     }
 

@@ -8,9 +8,13 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -26,8 +30,10 @@ import dev.bitsbots.tldh.MainActivity
 import dev.bitsbots.tldh.engine.EngineTestBase
 import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.job.JobStatus
+import dev.bitsbots.tldh.transcription.TinyAsrGerman
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -115,6 +121,93 @@ class TldhAppTest : EngineTestBase() {
             awaitUi { files().isEmpty() }
             assertEquals(TldhUiState.Idle, state)
             assertEquals(TldhEngine.TOAST_DISCARDED, engine.toast.value)
+        }
+    }
+
+    @Test
+    fun setupOfANewInstallationProposesQuickWithItsSize() {
+        storedJob(JobStatus.READY)
+        removeModel()
+        inApp {
+            awaitText("Einmal einrichten")
+            compose.onNodeWithText("Laden und loslegen · 34 MB").assertIsDisplayed()
+            compose.onNode(hasText("Schnell") and isSelected()).assertExists()
+            compose.onNodeWithText("34 MB Download, einmalig", substring = true).assertExists()
+            assertNull(engine.models.value.download)
+        }
+    }
+
+    @Test
+    fun setupAfterTheStartedModelWasDeletedGoesOnWithTheInstalledOne() {
+        storedJob(JobStatus.TRANSCRIBING, attempts = 1, modelId = TinyAsrGerman.id)
+        inApp {
+            awaitText("Erkennung wählen")
+            compose.onNode(hasText("Ausgewogen") and isSelected()).assertExists()
+            compose.onNodeWithText("Verwenden und loslegen").performClick()
+            awaitUi { state is TldhUiState.Result }
+        }
+    }
+
+    @Test
+    fun whisperUsersSeeTheOfferUntilTheyDeclineIt() {
+        inApp {
+            awaitText("Neu: Schnell")
+            compose.onNodeWithText("Ausgewogen · bereit").assertExists()
+            compose.onNodeWithText("Laden · 34 MB").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Nicht jetzt").performScrollTo().performClick()
+            compose.onNodeWithText("Neu: Schnell").assertDoesNotExist()
+            assertNull(engine.models.value.download)
+        }
+        inApp {
+            awaitText("So geht's")
+            compose.onNodeWithText("Neu: Schnell").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun afterSwitchingTheSettingsOfferToDeleteOnlyTheUnusedModel() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(TinyAsrGerman)
+        inApp {
+            awaitText("Schnell · bereit")
+            compose.onNodeWithContentDescription("Einstellungen").performClick()
+            awaitText("Ungenutzte löschen")
+            compose.onNodeWithText("Ungenutzte löschen").performScrollTo().performClick()
+            compose.onNodeWithText("„Ausgewogen“ wird gelöscht, das macht 60 MB frei. „Schnell“ bleibt.").assertIsDisplayed()
+            compose.onNodeWithText("Löschen").performClick()
+            awaitText("Modell löschen")
+            assertEquals(listOf(TinyAsrGerman), engine.models.value.installed)
+        }
+    }
+
+    @Test
+    fun settingsShowTheLicenseTexts() {
+        inApp {
+            awaitText("So geht's")
+            compose.onNodeWithContentDescription("Einstellungen").performClick()
+            awaitText("Lizenzen")
+            compose.onNodeWithText("Lizenzen").performScrollTo().performClick()
+            listOf("Silero VAD ·" to "Copyright (c) 2020-present Silero Team", "TinyASR · Apache" to "Apache License").forEach { (component, text) ->
+                compose.onNode(hasText(component, substring = true) and hasClickAction()).performScrollTo().performClick()
+                compose.onNode(hasText(text, substring = true) and hasAnyAncestor(isDialog()) and !hasText("·", substring = true)).assertExists()
+                compose.onNodeWithText("Schließen").performClick()
+            }
+        }
+    }
+
+    @Test
+    fun unsureTimesAreMarkedInTheKeyPointsAndAllChecksCanBeShown() {
+        removeModel()
+        installModel(TinyAsrGerman)
+        val words = (1..8).joinToString(",") { """{"text":"$it:30","start":0.1,"end":0.2,"p":0.3},{"text":"Uhr.","start":0.2,"end":0.3,"p":0.9}""" }
+        quickOutput("""{"type":"words","position":2.0,"words":[$words]}""", QUICK_DONE)
+        storedJob(JobStatus.READY)
+        inApp {
+            awaitText("8 Stellen prüfen")
+            compose.onAllNodes(hasText("„", substring = true) and hasText(":30“", substring = true)).assertCountEquals(6)
+            compose.onNodeWithText("Alle 8 Stellen anzeigen").performScrollTo().performClick()
+            compose.onAllNodes(hasText("„", substring = true) and hasText(":30“", substring = true)).assertCountEquals(8)
+            compose.onAllNodes(hasContentDescription("unsicher erkannt")).assertCountEquals(5)
         }
     }
 

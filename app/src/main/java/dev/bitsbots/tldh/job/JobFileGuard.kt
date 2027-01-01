@@ -11,7 +11,7 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 
 /**
- * The only code in tl;dh that deletes data from voice notes (working copies, whisper's files, job
+ * The only code in tl;dh that deletes data from voice notes (working copies, recognizer files, job
  * states). Recognition models and update downloads are deleted elsewhere. A target is removed only
  * if it lies strictly inside [root], is spelled without ".." and has no symbolic link on its way or
  * at its end. Links found inside a removed folder are removed as links and never followed, so

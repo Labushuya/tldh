@@ -2,7 +2,7 @@ package dev.bitsbots.tldh.transcription
 
 import java.util.Locale
 
-/** Where the phone was while whisper ran: these are the states Android schedules differently. */
+/** Where the phone was while the recognizer ran: these are the states Android schedules differently. */
 enum class RunPhase(val label: String) {
     VISIBLE("Display an, App offen"),
     BACKGROUND("Display an, App im Hintergrund"),
@@ -12,17 +12,17 @@ enum class RunPhase(val label: String) {
 /** A group of cores that share one clock (a cpufreq policy), e.g. 3-6 on a 1+4+3 chip. */
 data class CpuCluster(val cpus: List<Int>, val maxKhz: Long)
 
-/** One look at the running whisper process, taken every few seconds. */
+/** One look at the running recognizer process, taken every few seconds. */
 data class PerfSample(
     val atMs: Long,
     val phase: RunPhase,
-    /** whisper's own progress, 0..100. */
+    /** The recognizer's own progress, 0..100. */
     val progress: Int,
-    /** The core each whisper thread is on (running threads; all threads if none was running). */
+    /** The core each of its threads is on (running threads; all threads if none was running). */
     val threadCpus: List<Int> = emptyList(),
     /** Cores the process may use, as the kernel lists them ("0-6"). */
     val allowedCpus: String? = null,
-    /** Android's CPU group for the whisper process, e.g. "/top-app" or "/foreground". */
+    /** Android's CPU group for the recognizer, e.g. "/top-app" or "/foreground". */
     val cpuset: String? = null,
     /** The same for tl;dh itself; a child process keeps the group it was started in. */
     val appCpuset: String? = null,
@@ -47,7 +47,7 @@ data class PhaseStats(
 
 /**
  * Turns the samples of one run into per-phase numbers. Time between two samples counts for the
- * phase of the earlier one. whisper reports progress only when a 30 s window is done, so each
+ * phase of the earlier one. Recognizers report progress only when a piece (up to 30 s) is done, so each
  * progress step is spread over the time since the previous step, in proportion to how long each
  * phase lasted in it. A pause longer than [GAP_MS] between two samples means tl;dh itself did not
  * get to run; that time counts for no phase.
@@ -106,14 +106,19 @@ object RunDiagnostics {
         samples.zipWithNext().sumOf { (a, b) -> (b.atMs - a.atMs).takeIf { it > GAP_MS } ?: 0L }
 
     /** One line per phase for the technical details of a result, plus one for measuring gaps. */
-    fun describe(stats: List<PhaseStats>, clusters: List<CpuCluster>, gapMs: Long = 0): List<String> = stats.map { s ->
+    fun describe(
+        stats: List<PhaseStats>,
+        clusters: List<CpuCluster>,
+        gapMs: Long = 0,
+        recognizer: String = "whisper"
+    ): List<String> = stats.map { s ->
         val speed = s.speed?.let { "%.1f× Echtzeit".format(Locale.GERMANY, it) } ?: "kein Fortschritt gemessen"
         buildList {
             add("${s.phase.label}: ${"%.0f".format(Locale.GERMANY, s.wallMs / 1000.0)} s, $speed")
             if (s.cores.isNotEmpty()) add("Kerne ${ranges(s.cores)}")
             val group = listOfNotNull(
                 s.allowedCpus?.let { "erlaubt $it" },
-                s.cpuset?.trim('/')?.takeIf { it.isNotBlank() }?.let { "whisper $it" },
+                s.cpuset?.trim('/')?.takeIf { it.isNotBlank() }?.let { "$recognizer $it" },
                 s.appCpuset?.trim('/')?.takeIf { it.isNotBlank() }?.let { "App $it" }
             )
             if (group.isNotEmpty()) add(group.joinToString(", "))
@@ -125,7 +130,7 @@ object RunDiagnostics {
         emptyList()
     }
 
-    /** Cores whisper's threads were seen on in at least 5 % of the observations. */
+    /** Cores its threads were seen on in at least 5 % of the observations. */
     internal fun usedCores(samples: List<PerfSample>): List<Int> {
         val all = samples.flatMap { it.threadCpus }
         if (all.isEmpty()) return emptyList()

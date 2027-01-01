@@ -30,6 +30,7 @@ class UiTextTest {
         assertEquals("0:09", UiText.timestamp(9_400))
         assertEquals("in 21 s transkribiert", UiText.transcribedIn(21_200))
         assertEquals("in 1:05 min transkribiert", UiText.transcribedIn(65_000))
+        assertEquals("in 1 s transkribiert", UiText.transcribedIn(300))
     }
 
     @Test
@@ -40,6 +41,15 @@ class UiTextTest {
         assertEquals("Noch etwa 20 Sekunden.", UiText.remainingText(19))
         assertEquals("Gleich fertig.", UiText.remainingText(3))
         assertEquals("Noch etwa 3 Minuten.", UiText.remainingText(170))
+    }
+
+    @Test
+    fun remainingTimeDoesNotJumpUpAndDown() {
+        assertEquals(6, UiText.steadyRemaining(shown = null, estimate = 6))
+        assertEquals(4, UiText.steadyRemaining(shown = 6, estimate = 4))
+        assertEquals("A short rise is left out", 4, UiText.steadyRemaining(shown = 4, estimate = 12))
+        assertEquals("A lasting slowdown is shown", 90, UiText.steadyRemaining(shown = 40, estimate = 90))
+        assertNull(UiText.steadyRemaining(shown = 4, estimate = null))
     }
 
     @Test

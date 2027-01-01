@@ -283,11 +283,11 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 
 **Segmented control.** Recessed track in background color with 4 dp padding; the selected segment fills with primary. Used for the reply tone.
 
-**Radio rows** for model choice: 22 dp ring in outline color, glow ring and dot when selected, title, description and a status line ("Aktiv", "Geladen", "Nicht geladen · 190 MB Download") or a progress bar while downloading.
+**Radio rows** for model choice: 22 dp ring in outline color, glow ring and dot when selected, title, description and a status line ("Aktiv", "Geladen", "Nicht geladen · 34 MB Download") or a progress bar while downloading.
 
 **Pills.** Micro text on a 14–18 % tint of the state color, fully rounded. Always contain words ("Zahl/Betrag · 31 %"), never only a color dot.
 
-**Uncertain words.** Tinted background plus underline: dotted amber for unsure, wavy rose for very unsure. Tapping plays the moment around the word. The same marks appear in the summary and in the check rows, and a legend explains them under the transcript.
+**Uncertain words.** Tinted background plus underline: dotted amber for unsure, wavy rose for very unsure. Tapping plays the moment around the word. The same marks appear in the summary, in the check rows and on chips with dates and numbers (there with a warning sign in front), and a legend explains them under the transcript.
 
 **Play button.** Round, outlined, at least 72 × 48 dp, play icon plus timestamp. While playing it fills with primary and shows three equalizer bars; a glass snippet pane with a stop button floats at the bottom.
 

@@ -15,7 +15,7 @@ enum class JobStatus(val wire: String) {
     /** The working copy is complete; transcription has not started yet. */
     READY("ready"),
 
-    /** Whisper was started. A job found in this state after a restart was interrupted. */
+    /** The recognition was started. A job found in this state after a restart was interrupted. */
     TRANSCRIBING("transcribing"),
 
     /** Transcript and summary inputs are stored; the result can be shown again. */
@@ -70,7 +70,7 @@ data class JobRecord(
     val id: String,
     val status: JobStatus,
     val createdAtMs: Long,
-    /** Whisper runs started for this job. Incremented before each run, so a crash during a run counts. */
+    /** Recognition runs started for this job. Incremented before each run, so a crash during a run counts. */
     val attempts: Int = 0,
     /** [dev.bitsbots.tldh.ui.AudioOrigin] name. */
     val origin: String,
@@ -83,6 +83,12 @@ data class JobRecord(
     val transcript: String? = null,
     val words: List<TranscriptWord> = emptyList(),
     val performance: List<String> = emptyList(),
+    /**
+     * Id of the [dev.bitsbots.tldh.transcription.RecognitionModel] of the last run, so a restart continues
+     * with the same one. Null before the first run and in jobs from before this was stored.
+     */
+    val modelId: String? = null,
+    /** The run's model and settings as shown in the technical details. */
     val modelName: String? = null,
     val elapsedMs: Long? = null,
     /**
@@ -131,6 +137,7 @@ object JobCodec {
             }
         })
         put("performance", JSONArray(record.performance))
+        put("modelId", record.modelId ?: JSONObject.NULL)
         put("modelName", record.modelName ?: JSONObject.NULL)
         put("elapsedMs", record.elapsedMs ?: JSONObject.NULL)
         put("resultOpens", record.resultOpens)
@@ -166,6 +173,7 @@ object JobCodec {
                 List(array.length()) { index -> decodeWord(array.getJSONObject(index)) }
             },
             performance = json.getJSONArray("performance").let { array -> List(array.length()) { array.getString(it) } },
+            modelId = json.optStringOrNull("modelId"),
             modelName = json.optStringOrNull("modelName"),
             elapsedMs = json.optLongOrNull("elapsedMs"),
             resultOpens = resultOpens,

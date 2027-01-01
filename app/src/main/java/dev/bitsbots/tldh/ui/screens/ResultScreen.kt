@@ -54,6 +54,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.bitsbots.tldh.analysis.CriticalFinding
+import dev.bitsbots.tldh.analysis.NoteFormatter
 import dev.bitsbots.tldh.analysis.ReplySuggestions
 import dev.bitsbots.tldh.analysis.ReplyTone
 import dev.bitsbots.tldh.audio.SnippetPlayer
@@ -281,11 +282,12 @@ private fun TldrSection(summary: AudioSummary, markUncertain: Boolean) {
 }
 
 /**
- * Meaning-critical words (negations, times, numbers, conditions, modal verbs) that whisper
- * recognized with low confidence, each with a button to hear that moment.
+ * Meaning-critical words (negations, times, numbers, conditions, modal verbs) that were recognized with
+ * low confidence, each with a button to hear that moment. The most important ones come first.
  */
 @Composable
 private fun ChecksSection(checks: List<CriticalFinding>, canPlay: Boolean, playingKey: String?, onPlay: (CriticalFinding) -> Unit) {
+    var showAll by rememberSaveable { mutableStateOf(false) }
     Group {
         if (checks.isEmpty()) {
             IconRow(
@@ -312,17 +314,17 @@ private fun ChecksSection(checks: List<CriticalFinding>, canPlay: Boolean, playi
                     if (!canPlay) Text(NO_PLAYBACK, style = TldhType.Small, color = TldhColors.TextMuted)
                 }
             }
-            checks.take(MAX_CHECKS_SHOWN).forEach { check ->
+            (if (showAll) checks else checks.take(MAX_CHECKS_SHOWN)).forEach { check ->
                 GroupDivider(inset = 20.dp)
                 CheckRow(check, canPlay, playing = playingKey == "check-${check.wordIndex}", onPlay = { onPlay(check) })
             }
-            if (checks.size > MAX_CHECKS_SHOWN) {
+            if (checks.size > MAX_CHECKS_SHOWN && !showAll) {
                 GroupDivider(inset = 20.dp)
-                Text(
-                    "+ ${checks.size - MAX_CHECKS_SHOWN} weitere im Transkript markiert",
-                    style = TldhType.Caption,
-                    color = TldhColors.TextMuted,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
+                GhostButton(
+                    text = "Alle ${checks.size} Stellen anzeigen",
+                    onClick = { showAll = true },
+                    contentColor = TldhColors.Text,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }
@@ -418,7 +420,7 @@ private fun KeyPointsSection(summary: AudioSummary) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items.forEach { InfoChip(it) }
+                        items.forEach { InfoChip(it, mark = summary.unsurePhrases[it]?.let(::markStyle)) }
                     }
                 } else {
                     items.forEach { Text(it, style = TldhType.Body) }
@@ -609,11 +611,7 @@ private fun renderTranscript(transcript: String, words: List<TranscriptWord>, ma
             val style = if (!markUncertain) {
                 null
             } else {
-                when (word.confidence) {
-                    ConfidenceLevel.SICHER -> null
-                    ConfidenceLevel.UNSICHER -> MarkStyle.Dotted
-                    ConfidenceLevel.SEHR_UNSICHER -> MarkStyle.Wavy
-                }
+                markStyle(word.confidence)
             }
             val start = length
             append(word.text)
@@ -665,6 +663,12 @@ private fun SnippetPane(playing: PlayingSnippet?, glass: GlassState, onStop: () 
     }
 }
 
+private fun markStyle(confidence: ConfidenceLevel): MarkStyle? = when (confidence) {
+    ConfidenceLevel.SICHER -> null
+    ConfidenceLevel.UNSICHER -> MarkStyle.Dotted
+    ConfidenceLevel.SEHR_UNSICHER -> MarkStyle.Wavy
+}
+
 private fun cleanWord(text: String): String = text.trim().trimEnd(',', '.', '!', '?', ';', ':').trim('„', '“', '"')
 
 private fun formatSummary(summary: AudioSummary): String = buildString {
@@ -679,7 +683,7 @@ private fun formatSummary(summary: AudioSummary): String = buildString {
     }
     listOf(
         "Fragen an dich" to summary.questions,
-        "Termine & Zahlen" to summary.datesAndNumbers,
+        "Termine & Zahlen" to summary.datesAndNumbers.map { NoteFormatter.withUnsureHint(it, summary.unsurePhrases) },
         "Aufgaben & Bitten" to summary.tasks
     ).filter { it.second.isNotEmpty() }.forEach { (title, items) ->
         appendLine()

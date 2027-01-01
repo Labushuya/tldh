@@ -6,17 +6,18 @@
 
 The app is fully usable offline. Sharing and inspecting WhatsApp/Telegram audio does not require internet access.
 
-The app has internet permission for two manual actions only: the in-app update check and the one-time Whisper model download. Neither runs automatically.
+The app has internet permission for two manual actions only: the in-app update check and the one-time download of a recognition model. Neither runs automatically, also not after an update that brings a new recognition.
 
 ## Network behavior
 
-Network access is only used when the user explicitly taps `Nach stabilem Update suchen` or `Laden` on a Whisper model.
+Network access is only used when the user explicitly taps `Prüfen` or `Laden` for an app update, or loads a recognition model (setup, settings, or the offer of "Schnell" on the start screen).
 
 The model download:
 
-- fetches `ggml-base-q5_1.bin` or `ggml-small-q5_1.bin` from a pinned Hugging Face revision
-- verifies size and SHA-256 before the model is used
-- stores the model in app-private storage (`files/whisper-models`), outside the job folders
+- fetches the files of the chosen model from a pinned Hugging Face revision: `fr-de.tzf.gz` and `silero_vad.onnx.gz` (TinyASR), `ggml-base-q5_1.bin` or `ggml-small-q5_1.bin` (Whisper)
+- verifies size and SHA-256 before the model is used, for packed files before and after unpacking
+- stores the model in app-private storage (`files/tinyasr-models`, `files/whisper-models`), outside the job folders
+- sends nothing about the user or a voice note; like any download it shows the server the phone's IP address
 
 Audio is never uploaded. Transcription runs entirely on the device.
 
@@ -31,7 +32,7 @@ There is no analytics, telemetry, account system or cloud audio processing.
 
 ## Job data (one voice note)
 
-A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, transcript with word times and confidences, technical details).
+A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, the recognition used, transcript with word times and confidences, technical details). TinyASR reads the working copy directly and writes no files.
 
 - The original audio is only read. It is never copied in full to a shared location, never modified and never deleted by tl;dh. This holds for files from a messenger's media folder too; tl;dh has no permission to write there.
 - Nothing is sent anywhere. The job is processed on the device only.
@@ -62,7 +63,7 @@ Hard process kills can bypass Android lifecycle callbacks. Therefore the start-u
 
 All deletion of voice-note data (working copies, whisper's temporary files, job states, and the session folders of earlier versions) goes through one function. It only deletes paths inside the app's own job folders, refuses `..` in paths and refuses any symbolic link on the way or as the target. Links inside a job folder are removed as links and never followed.
 
-Recognition models (`files/whisper-models`) and update downloads (`cache/updates`) contain nothing from voice notes and are deleted by their own code, each only its own files.
+Recognition models (`files/tinyasr-models`, `files/whisper-models`) and update downloads (`cache/updates`) contain nothing from voice notes and are deleted by their own code, each only its own files.
 
 ## Background work and notifications
 
@@ -70,7 +71,7 @@ Transcription and downloads run in an app-wide engine. While something is runnin
 
 When a summary finishes while tl;dh is not visible, it posts a "Zusammenfassung fertig" notification. Notifications contain only generic text, never words from the voice note. On Android 13+ the notification permission is requested once, when background work first starts; if it is denied, work still continues without visible notifications.
 
-While whisper runs, tl;dh notes every 2 seconds whether the display is on, whether the app is visible, which CPU cores whisper's threads use and how fast the core clusters clock. It reads only its own process entries in `/proc` and the public cpufreq values, needs no permission and records nothing about other apps. The numbers are shown under "Technische Details" of the result and are deleted with the session; nothing is sent anywhere.
+While a voice note is recognized, tl;dh notes every 2 seconds whether the display is on, whether the app is visible, which CPU cores the recognition uses and how fast the core clusters clock. It reads only its own process entries in `/proc` and the public cpufreq values, needs no permission and records nothing about other apps. The numbers are shown under "Technische Details" of the result and are deleted with the session; nothing is sent anywhere.
 
 If battery use is set to "restricted" or notifications are off, the settings and the processing screen say so and link to the system page where it can be changed. tl;dh does not ask for an exemption from battery optimization.
 

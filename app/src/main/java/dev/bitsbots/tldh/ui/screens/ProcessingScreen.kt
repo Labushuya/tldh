@@ -100,6 +100,7 @@ fun ProcessingScreen(info: ProcessingInfo, background: BackgroundCheck, onCancel
                     ProcessingStage.Summarize -> 1f
                 },
                 durationMs = info.durationMs,
+                windowMs = info.windowMs,
                 finishing = info.stage == ProcessingStage.Summarize
             )
             Group(Modifier.padding(vertical = 0.dp)) {
