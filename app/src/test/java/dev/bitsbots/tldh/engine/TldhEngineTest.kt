@@ -8,6 +8,7 @@ import dev.bitsbots.tldh.audio.AudioMetadata
 import dev.bitsbots.tldh.job.JobRecord
 import dev.bitsbots.tldh.job.JobStatus
 import dev.bitsbots.tldh.job.JobStore
+import dev.bitsbots.tldh.job.Recovery
 import dev.bitsbots.tldh.share.SharedAudio
 import dev.bitsbots.tldh.summarization.AudioSummary
 import dev.bitsbots.tldh.summarization.RuleBasedSummaryEngine
@@ -35,6 +36,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.util.ReflectionHelpers.ClassParameter
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -317,11 +321,35 @@ class TldhEngineTest : EngineTestBase() {
         Intent(app, TldhWorkService::class.java).setAction(TldhWorkService.ACTION_CANCEL).putExtra(TldhWorkService.EXTRA_VOICE_NOTE, voiceNote)
     ).create().startCommand(0, 1).get()
 
+    /** Holds back what start-up has read about the stored job, so the order of events is fixed. */
+    @Implements(JobStore::class)
+    class HeldJobStore {
+        @RealObject
+        private lateinit var real: JobStore
+
+        @Suppress("unused")
+        @Implementation
+        fun recover(nowMs: Long): Recovery? {
+            readingDone.await()
+            return Shadow.directlyOn(real, JobStore::class.java, "recover", ClassParameter.from(Long::class.javaPrimitiveType, nowMs))
+        }
+
+        companion object {
+            @Volatile
+            var readingDone = CountDownLatch(0)
+        }
+    }
+
     @Test
+    @Config(shadows = [HeldJobStore::class], instrumentedPackages = ["dev.bitsbots.tldh.job"])
     fun cancelFromAnOldNotificationEndsTheJobInsteadOfRunningIt() {
         listOf(0, 1, 2).forEach { attempts ->
             storedJob(JobStatus.TRANSCRIBING, attempts)
+            HeldJobStore.readingDone = CountDownLatch(1)
             val service = tapCancel(voiceNote = true)
+            settle(50)
+            assertFalse("Waits for the stored job", shadowOf(service).isStoppedBySelf)
+            HeldJobStore.readingDone.countDown()
             await("service stopped") { shadowOf(service).isStoppedBySelf }
             settle()
             assertEquals(TldhUiState.Idle, state)
@@ -332,11 +360,77 @@ class TldhEngineTest : EngineTestBase() {
         }
     }
 
+    private fun assertCancelEndsTheJob() {
+        val service = tapCancel(voiceNote = true)
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertEquals(TldhUiState.Idle, state)
+        assertEquals(TldhEngine.TOAST_CANCELLED, engine.toast.value)
+        awaitNoJobFiles()
+    }
+
+    @Test
+    fun cancelEndsTheJobWhenTheAppAlreadyAsksAboutIt() {
+        storedJob(JobStatus.TRANSCRIBING, attempts = 2)
+        awaitState<TldhUiState.Interrupted>()
+        assertCancelEndsTheJob()
+        assertEquals(emptyList<String>(), runs())
+
+        // Nothing comes back with the next start.
+        killProcess()
+        awaitRestored()
+        assertEquals(TldhUiState.Idle, state)
+    }
+
+    @Test
+    fun cancelEndsAVoiceNoteThatFailedOrWaitsForAModel() {
+        whisper("killed")
+        share(voiceNote())
+        awaitState<TldhUiState.Interrupted>()
+        assertCancelEndsTheJob()
+
+        // Failed before there was a job folder.
+        assertTrue(jobs.deleteRecursively())
+        jobs.writeText("a file where the folder should be")
+        share(voiceNote())
+        awaitState<TldhUiState.Interrupted>()
+        assertCancelEndsTheJob()
+        assertTrue(jobs.delete())
+
+        removeModel()
+        killProcess()
+        storedJob(JobStatus.READY)
+        await("setup") { state == TldhUiState.NeedsModel }
+        assertCancelEndsTheJob()
+    }
+
     @Test
     fun cancelFromAnOldNotificationKeepsAFinishedResult() {
         storedJob(JobStatus.DONE, attempts = 1)
         tapCancel(voiceNote = true)
         awaitState<TldhUiState.Result>()
+        tapCancel(voiceNote = true)
+        assertTrue(state is TldhUiState.Result)
+        assertEquals(JobStatus.DONE, onDisk().status)
+    }
+
+    @Test
+    fun cancelKeepsAFinishedResultTheAppAsksAbout() {
+        storedJob(JobStatus.DONE, attempts = 1, resultOpens = 2)
+        assertEquals(RunFailures.RESULT_NOT_SHOWN, awaitState<TldhUiState.Interrupted>().problem)
+        tapCancel(voiceNote = true)
+        settle()
+        assertTrue(state is TldhUiState.Interrupted)
+        assertEquals(JobStatus.DONE, onDisk().status)
+    }
+
+    @Test
+    fun cancelOfADownloadKeepsAVoiceNoteTheAppAsksAbout() {
+        storedJob(JobStatus.TRANSCRIBING, attempts = 2)
+        awaitState<TldhUiState.Interrupted>()
+        tapCancel(voiceNote = false)
+        settle()
+        assertTrue(state is TldhUiState.Interrupted)
+        assertEquals(JobStatus.TRANSCRIBING, onDisk().status)
     }
 
     @Test

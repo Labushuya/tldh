@@ -16,7 +16,7 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 ### Changed
 - On the question about an interrupted voice note, the back gesture only leaves the app. Only "Verwerfen" deletes.
 - A finished result is shown even if storing it fails, and a result that could not be shown twice is not opened automatically again.
-- "Abbrechen" in a progress notification from before a crash ends the voice note instead of starting it again.
+- "Abbrechen" in a progress notification from before a crash ends the voice note instead of starting it again, also when the app already asks whether to retry or discard it. A finished result stays.
 - The note's date is when the voice note came in, also after a restart.
 - Voice-note data is deleted in one place only, with a guard that refuses paths outside the app's job folders, `..` and symbolic links. The original audio is never modified or deleted.
 - Voice notes older than 24 hours are removed on the next start and when returning to the app, with a short message; a running transcription is finished first. `tldh-session-*` folders from earlier versions are removed on start.

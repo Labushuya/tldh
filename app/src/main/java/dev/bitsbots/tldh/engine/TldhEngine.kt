@@ -578,8 +578,10 @@ class TldhEngine private constructor(private val context: Context) {
     }
 
     /**
-     * "Abbrechen" in the notification. The notification can be older than this process: then the job
-     * of the earlier run is ended as soon as it has been read, instead of running again.
+     * "Abbrechen" in the notification. Ends the voice note in every state before the finished result,
+     * also while it only waits for the user (retry or discard, choosing a model). The notification can
+     * be older than this process: then the job of the earlier run is ended as soon as it has been
+     * read, instead of running again.
      *
      * @param voiceNote whether the notification was about a voice note; "Abbrechen" on a download
      * must not end a voice note that waits for it.
@@ -593,9 +595,10 @@ class TldhEngine private constructor(private val context: Context) {
             restoreJob.join()
             cancelWaiting = false
         }
-        // A resumed job counts its attempt before it shows up as Processing.
-        val resuming = processingJob?.isActive == true && activeRecord?.status != JobStatus.DONE
-        if (resuming || _flow.value is TldhUiState.Processing) endSession(TOAST_CANCELLED)
+        // Not only Processing: a resumed job counts its attempt before it shows up as that, and a job
+        // that failed or was interrupted too often is waiting for an answer.
+        val unfinished = (activeRecord != null || unprepared != null) && activeRecord?.status != JobStatus.DONE
+        if (unfinished || _flow.value is TldhUiState.Processing) endSession(TOAST_CANCELLED)
     }
 
     fun consumeToast(message: String) {
