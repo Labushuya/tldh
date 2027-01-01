@@ -25,8 +25,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // The recents preview would show the voice note's text; on Android 13+ it is kept out.
-        // Screenshots stay possible (no FLAG_SECURE). Older Android versions still show a preview.
+        // On Android 13+ no picture with the voice note's text is saved for the recents overview. Opened
+        // straight from tl;dh, the overview still shows the app live; older versions save a picture.
+        // Screenshots stay possible (no FLAG_SECURE).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
         // tl;dh is always dark: light system-bar icons regardless of the system theme.
         enableEdgeToEdge(

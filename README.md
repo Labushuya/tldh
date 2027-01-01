@@ -36,6 +36,7 @@ Nothing is generated or invented: summaries and replies are built by rules from 
 - Internet is used for exactly two things, both only when you tap: downloading a recognition model once (60 or 190 MB, pinned revision, SHA-256 verified) and checking for app updates.
 - Audio and transcript live in a private job folder of the app until you close, discard or replace the voice note. Anything older than 24 hours is deleted the next time you open tl;dh. The original audio is never changed or deleted.
 - Copied text is marked as sensitive, so Android 13+ hides it from the clipboard preview.
+- On Android 13+ no picture of tl;dh is saved for the recents overview. Opened straight from a result, the overview still shows the open app live. Screenshots stay possible.
 - Notifications (progress, "Zusammenfassung fertig") never contain anything from the voice note.
 
 Details: [docs/privacy.md](docs/privacy.md).

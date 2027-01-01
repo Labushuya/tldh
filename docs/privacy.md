@@ -74,6 +74,12 @@ While whisper runs, tl;dh notes every 2 seconds whether the display is on, wheth
 
 If battery use is set to "restricted" or notifications are off, the settings and the processing screen say so and link to the system page where it can be changed. tl;dh does not ask for an exemption from battery optimization.
 
+## Recents overview and screenshots
+
+On Android 13 and newer, tl;dh tells Android not to save a picture of the app for the recents overview, so the text of a voice note does not stay there. This covers the saved picture only: if the overview is opened straight from a result, Android shows the open app live, with its text. Android 12 and older save and show a picture as for any other app.
+
+Screenshots stay possible.
+
 ## Clipboard
 
 When users tap Copy, Android owns the clipboard content. The app cannot guarantee clipboard lifetime or visibility behavior across all Android versions and OEM skins.

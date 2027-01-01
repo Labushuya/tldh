@@ -11,7 +11,7 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 - If processing fails for a reason that can go away (storage full, recognition stopped, memory short), tl;dh names the reason and offers "Erneut versuchen" and "Verwerfen" instead of dropping the voice note. Only files it rejects or cannot decode end right away.
 - First use without a model: the voice note is taken over before the download, so it survives leaving or losing the app during setup. Closing the setup asks before it discards the note.
 - A finished result whose audio copy is missing or damaged is still shown; only listening to single words is off, with a note saying so.
-- The recents preview is hidden on Android 13 and newer (`setRecentsScreenshotEnabled(false)`); screenshots stay possible.
+- On Android 13 and newer, Android no longer saves a picture of tl;dh for the recents overview (`setRecentsScreenshotEnabled(false)`). If you open the overview straight from a result, Android still shows the open app live, and older versions show a picture as before. Screenshots stay possible.
 
 ### Changed
 - On the question about an interrupted voice note, the back gesture only leaves the app. Only "Verwerfen" deletes.
@@ -21,6 +21,14 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 - Voice-note data is deleted in one place only, with a guard that refuses paths outside the app's job folders, `..` and symbolic links. The original audio is never modified or deleted.
 - Voice notes older than 24 hours are removed on the next start and when returning to the app, with a short message; a running transcription is finished first. `tldh-session-*` folders from earlier versions are removed on start.
 - Whisper's temporary WAV file and its process are cleaned up also when starting the process fails.
+- The progress notification leads with the percentage ("45 % transkribiert") and shows the remaining time next to it ("Noch etwa 2 min"). Before, phones that put title and text on one line cut both off. Downloads read the same way.
+- The privacy note on the start screen is shorter and says the same.
+
+### Fixed
+- Tint and underline of uncertain words sit on their word on every line. From the second line on they were too high, and the underline ran through the word like a strikethrough. A word that wraps is marked on both lines.
+- "Technischer Grund" on the error page is one short line, e.g. "Erkennung beendet, Code 137", instead of whisper's progress output or an internal file path. Whisper's own output goes to the log of debug builds only.
+- Text behind the short confirmation, the top bars and the bottom button area no longer shows through.
+- On the start screen, content no longer scrolls into the clock and icons of the status bar.
 
 
 ## [0.7.6] - 2026-11-06
