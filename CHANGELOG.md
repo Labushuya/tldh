@@ -29,6 +29,7 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 - "Technischer Grund" on the error page is one short line, e.g. "Erkennung beendet, Code 137", instead of whisper's progress output or an internal file path. Whisper's own output goes to the log of debug builds only.
 - Text behind the short confirmation, the top bars and the bottom button area no longer shows through.
 - On the start screen, content no longer scrolls into the clock and icons of the status bar.
+- In the result and the settings, text no longer runs behind the buttons of the navigation bar while scrolling.
 
 
 ## [0.7.6] - 2026-11-06

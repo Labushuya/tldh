@@ -260,7 +260,7 @@ Depth comes from surface steps: background → surface → surface-raised. There
 **The Glass Rule.** Frosted glass appears only on chrome that floats above content, and only while content is actually underneath it:
 
 - **Top bars** (result, settings, processing) are transparent at rest and turn into glass as soon as the content scrolls below them: a 28 dp backdrop blur, a glass-bar tint and a white hairline at 8 % along the bottom edge. The start screen has no top bar; there the same glass covers the status bar only.
-- **Bottom docks** (start, processing, setup, error) do the same in reverse: glass while more content is hidden below.
+- **Bottom docks** (start, processing, setup, error) do the same in reverse: glass while more content is hidden below. The result and the settings have no dock; there the same glass covers the navigation bar only.
 - **Floating panes** (the "Session gelöscht" toast, the snippet player) are always glass: glass-pane tint, blur, and a lit outline that fades from 18 % white at the top to 4 % at the bottom.
 
 Every pane lies on the opaque background color, so sharp text from below never shows through. Backdrop blur needs Android 12 (RenderEffect); older versions show the same pane without blur, so text contrast never depends on it.
