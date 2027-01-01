@@ -38,6 +38,12 @@ The full license texts are in [licenses/](licenses) and inside the APK; the app 
 - What: `ggml-base-q5_1.bin` and `ggml-small-q5_1.bin`, OpenAI Whisper weights converted and quantized for whisper.cpp, downloaded on demand from https://huggingface.co/ggerganov/whisper.cpp at revision `5359861c739e955e79d9a303bcbc70fb988958b1` and verified by SHA-256.
 - License: MIT (OpenAI Whisper model weights), see https://github.com/openai/whisper/blob/main/LICENSE, full text in [licenses/openai-whisper-MIT.txt](licenses/openai-whisper-MIT.txt).
 
+## German test sentence (tests only, not in the APK)
+
+- What: `.github/smoke/sentence-de.ulaw`, "Er schrieb Geschichten, wunderbare Geschichten zu ihren Bildern.", spoken by Thorsten Müller. Recording `dd01c488-10f3-a683-00cf-4d215f4d9b19---05fe263b0350c8fcce942935fd952118` of the subset TV-2022.10-Neutral, converted to 16 kHz mu-law.
+- Source: https://huggingface.co/datasets/Thorsten-Voice/TV-44kHz-Full at revision `2b61b98fa8f99abd1ce1587b4bf413d6ebc217d5` (https://doi.org/10.57967/hf/3290).
+- License: [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), according to the dataset card of that revision.
+
 ## Bricolage Grotesque (bundled in the APK and in docs/brand)
 
 - What: static Medium and Bold instances (optical size 36) as `app/src/main/res/font/bricolage_grotesque_*.ttf`; 96 pt Bold and 48 pt Medium instances in `docs/brand/fonts/` for the README banner. Instanced from the variable font with fontTools.

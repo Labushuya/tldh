@@ -60,32 +60,68 @@ index 21ba657..4b761f1 100644
              key.push(' ');
          }
 diff --git a/src/text.rs b/src/text.rs
-index 6359e55..221eb50 100644
+index 6359e55..cfe7d04 100644
 --- a/src/text.rs
 +++ b/src/text.rs
-@@ -18,6 +18,8 @@ pub struct W {
+@@ -4,6 +4,7 @@
+ use crate::compat::F64Ext;
+ use alloc::string::String;
+ use alloc::vec::Vec;
++use core::cmp::Ordering;
+ 
+ use crate::model::{LangInfo, Token, Units};
+ 
+@@ -18,6 +19,8 @@ pub struct W {
      pub te: f64,
      pub tw: f64,
      pub lp: f32,
-+    /// Log-probability of the word's least sure token with a letter or digit (0 if it has none).
++    /// Log-probability of the word's least sure token. Only the tokens that carry the word count ([`weight`]).
 +    pub lpmin: f32,
      pub ts: Vec<(usize, f64)>,
      pub join: bool,
  }
-@@ -40,8 +42,11 @@ pub fn words(pieces: &[String], tk: &[Token], t0: f64) -> Vec<W> {
-                     last.tw = t;
+@@ -25,6 +28,19 @@ pub struct W {
+ /// The model's end-of-utterance token (v5.6): not text.
+ pub const EOU_TOKEN: u32 = 12;
+ 
++/// What a token says about its word: letters and digits are the word, a sign like € or % is it where there are none,
++/// punctuation only where there is nothing else.
++fn weight(s: &str) -> u8 {
++    s.chars()
++        .map(|c| match c {
++            c if c.is_alphanumeric() => 2,
++            '▁' | '.' | ',' | ';' | ':' | '!' | '?' | '…' | '"' | '\'' | '„' | '“' | '”' | '«' | '»' | '(' | ')' | '-' | '–' | '—' => 0,
++            _ => 1,
++        })
++        .max()
++        .unwrap_or(0)
++}
++
+ /// Pieces -> words; "▁" starts a word, punctuation sticks to the word before. `t0`: time of frame 0 (s).
+ pub fn words(pieces: &[String], tk: &[Token], t0: f64) -> Vec<W> {
+     let mut out: Vec<W> = Vec::new();
+@@ -33,6 +49,11 @@ pub fn words(pieces: &[String], tk: &[Token], t0: f64) -> Vec<W> {
+         let t = t0 + k.frame as f64 * 0.04;
+         match out.last_mut() {
+             Some(last) if !p.starts_with('▁') => {
++                last.lpmin = match weight(p).cmp(&weight(&last.w)) {
++                    Ordering::Less => last.lpmin,
++                    Ordering::Equal => last.lpmin.min(k.logp),
++                    Ordering::Greater => k.logp,
++                };
+                 last.ts.push((last.w.len(), t));
+                 last.w.push_str(p);
+                 last.te = t;
+@@ -41,7 +62,7 @@ pub fn words(pieces: &[String], tk: &[Token], t0: f64) -> Vec<W> {
                  }
                  last.lp = k.logp;
-+                if p.chars().any(char::is_alphanumeric) {
-+                    last.lpmin = last.lpmin.min(k.logp);
-+                }
              }
 -            _ => out.push(W { w: p.replace('▁', ""), t, te: t, tw: t, lp: k.logp, ts: alloc::vec![(0, t)], join: false }),
-+            _ => out.push(W { w: p.replace('▁', ""), t, te: t, tw: t, lp: k.logp, lpmin: if p.chars().any(char::is_alphanumeric) { k.logp } else { 0.0 }, ts: alloc::vec![(0, t)], join: false }),
++            _ => out.push(W { w: p.replace('▁', ""), t, te: t, tw: t, lp: k.logp, lpmin: k.logp, ts: alloc::vec![(0, t)], join: false }),
          }
      }
      out.retain(|w| !w.w.is_empty());
-@@ -124,7 +129,7 @@ fn khmer_units(ws: Vec<W>) -> Vec<W> {
+@@ -124,7 +145,7 @@ fn khmer_units(ws: Vec<W>) -> Vec<W> {
              let (b0, b1) = (ch[x].0, ch[y - 1].0);
              let end = if y < ch.len() { ch[y].0 } else { w.w.len() };
              let (t, te) = (time(b0), time(b1));
@@ -94,7 +130,7 @@ index 6359e55..221eb50 100644
          }
      }
      out
-@@ -160,7 +165,7 @@ fn char_units(w: W, out: &mut Vec<W>) {
+@@ -160,7 +181,7 @@ fn char_units(w: W, out: &mut Vec<W>) {
          let (b0, b1) = (ch[x].0, ch[y - 1].0);
          let end = if y < ch.len() { ch[y].0 } else { w.w.len() };
          let (t, te) = (time(b0), time(b1));
@@ -103,8 +139,39 @@ index 6359e55..221eb50 100644
      }
  }
  
+@@ -323,6 +344,30 @@ mod tests {
+         balance_quotes(ws).iter().map(|w| w.w.as_str()).collect::<Vec<_>>().join(" ")
+     }
+ 
++    /// The words of these tokens (text, probability) with their confidence.
++    fn sure(tokens: &[(&str, f32)]) -> Vec<(String, f32)> {
++        let pieces: Vec<String> = tokens.iter().map(|t| t.0.into()).collect();
++        // the ids start after the pieces that are not text
++        let first = EOU_TOKEN as usize + 1;
++        let all: Vec<String> = (0..first).map(|_| String::new()).chain(pieces).collect();
++        let tk: Vec<Token> = (0..tokens.len()).map(|i| Token { id: (first + i) as u32, frame: i as u32, logp: tokens[i].1.ln() }).collect();
++        words(&all, &tk, 0.0).into_iter().map(|w| (w.w, (w.lpmin.exp() * 100.0).round() / 100.0)).collect()
++    }
++
++    #[test]
++    fn confidence_is_that_of_the_least_sure_token_without_punctuation() {
++        assert_eq!(sure(&[("▁Sams", 0.9), ("tag", 0.4), (".", 0.1)]), [("Samstag.".into(), 0.4)]);
++        assert_eq!(sure(&[("▁„", 0.2), ("Ja", 0.8), ("“", 0.1)]), [("„Ja“".into(), 0.8)]);
++        assert_eq!(sure(&[("▁", 0.3), ("17", 0.7), (":", 0.1), ("30", 0.6)]), [("17:30".into(), 0.6)]);
++    }
++
++    #[test]
++    fn a_word_without_letter_or_digit_has_the_confidence_of_its_own_tokens() {
++        let words = sure(&[("▁20", 0.9), ("▁€", 0.3), ("▁", 0.8), ("%", 0.5), ("▁bis", 0.7)]);
++        assert_eq!(words, [("20".into(), 0.9), ("€".into(), 0.3), ("%".into(), 0.5), ("bis".into(), 0.7)]);
++        assert_eq!(sure(&[("▁€", 0.9), (",", 0.2), ("▁–", 0.4)]), [("€,".into(), 0.9), ("–".into(), 0.4)]);
++    }
++
+     #[test]
+     fn quotes() {
+         assert_eq!(bq("Проект «Кто сверху"), "Проект Кто сверху");
 diff --git a/src/tinypar.rs b/src/tinypar.rs
-index d4dd3a7..91c8f0f 100644
+index d4dd3a7..05787c8 100644
 --- a/src/tinypar.rs
 +++ b/src/tinypar.rs
 @@ -842,6 +842,7 @@ impl ParaState {
@@ -123,3 +190,12 @@ index d4dd3a7..91c8f0f 100644
                  });
                  for (wi, mut w) in ws.into_iter().enumerate() {
                      if wi == 0 {
+@@ -1059,7 +1061,7 @@ mod tests {
+         let m = TinyPar::from_bytes(&bytes).expect("load TPAR4");
+         let mk = |s: &str| -> Vec<Word> {
+             s.split_whitespace()
+-                .map(|w| Word { text: String::from(w), start: 0.0, end: 0.1, join: false })
++                .map(|w| Word { text: String::from(w), start: 0.0, end: 0.1, join: false, p: 1.0 })
+                 .collect()
+         };
+         // Simulate a long speech where piece 4 is cut mid-sentence after "вы" (no terminal punctuation)
