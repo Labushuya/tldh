@@ -29,7 +29,7 @@ CRATE_HASH="$(cd "$CRATE" && cat "${CRATE_FILES[@]}" | sha256sum | cut -d' ' -f1
 NDK_REVISION="$(sed -n 's/^Pkg.Revision *= *//p' "$NDK_DIR/source.properties" 2>/dev/null | tr -d '\r' || true)"
 STAMP="$TINYASR_COMMIT $CRATE_HASH ndk-$NDK_REVISION android-$ANDROID_API pages-$PAGE_SIZE"
 
-if [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" = "$STAMP" ] && [ -x "$OUTPUT" ]; then
+if [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" = "$STAMP" ] && [ -f "$OUTPUT" ]; then
   echo "tinyasr-cli for Android is up to date (${TINYASR_COMMIT:0:7})."
   exit 0
 fi

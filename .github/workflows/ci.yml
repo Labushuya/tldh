@@ -61,7 +61,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            app/build/tinyasr-native/jniLibs
+            app/build/tinyasr-native/work/jniLibs
             app/build/tinyasr-native/work/stamp
           key: tinyasr-native-${{ hashFiles('scripts/build-tinyasr-android.sh', 'native/tinyasr-cli/**') }}
 
@@ -190,7 +190,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            app/build/tinyasr-native/jniLibs
+            app/build/tinyasr-native/work/jniLibs
             app/build/tinyasr-native/work/stamp
           key: tinyasr-native-${{ hashFiles('scripts/build-tinyasr-android.sh', 'native/tinyasr-cli/**') }}
 

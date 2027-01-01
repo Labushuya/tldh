@@ -25,6 +25,9 @@ abstract class BuildNativeCli : DefaultTask() {
     @get:Inject
     abstract val execOperations: ExecOperations
 
+    @get:Inject
+    abstract val fileSystemOperations: FileSystemOperations
+
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val script: RegularFileProperty
@@ -45,14 +48,21 @@ abstract class BuildNativeCli : DefaultTask() {
 
     @TaskAction
     fun build() {
+        // The script keeps its result in the work folder. Gradle empties the output folder of a task it
+        // has not run yet, and with it what a CI cache has restored there.
+        val built = workDir.dir("jniLibs").get()
         execOperations.exec {
             commandLine(
                 "bash",
                 script.get().asFile.absolutePath,
                 ndkDir.get(),
-                outputDir.get().asFile.absolutePath,
+                built.asFile.absolutePath,
                 workDir.get().asFile.absolutePath
             )
+        }
+        fileSystemOperations.sync {
+            from(built)
+            into(outputDir)
         }
     }
 }
