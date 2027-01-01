@@ -10,10 +10,11 @@
 - `engine/QuickRecognitionTest` does the same for "Schnell" (TinyASR): new and existing installations, the recognition stored with a job, cut-off output, cancelling, files of a dead run.
 - `transcription/SpeechGapsTest` and `engine/MissingSpeechTest`: speech without words at the start, in the middle and at the end, silence, wind, music and laughter, storing and restoring. All sounds are made up in `TestSounds`.
 - `audio/SnippetPlayerTest` compares what is played with the part of the recording that was asked for.
-- `cargo test` in a copy of `native/tinyasr-cli` next to the TinyASR sources (see `scripts/build-tinyasr-android.sh`) covers the choice of places for the second try. CI does not run it.
-- `transcription/RecognitionModelStoreTest` downloads from an HTTP server inside the test: wrong checksums before and after unpacking, interruption, cancelling, no space, and which model is used after an update.
+- `engine/OtherRecognitionTest`: another recognition for a voice note that keeps failing, damaged and half-loaded models, a `state.json` that cannot be read for a while.
+- `scripts/test-tinyasr.sh <work-dir> <model-dir>` needs only rustup and Python and runs in CI: TinyASR's own tests with the patch, those of `native/tinyasr-cli`, and a real run of the program (built for the computer, not for Android) with the model from `RecognitionModels.kt` on `.github/smoke/sentence-de.ulaw`. It must understand every word.
+- `transcription/RecognitionModelStoreTest` downloads from an HTTP server inside the test: wrong checksums before and after unpacking, interruption, a file that changed later, no space, and which model is used after an update. Cancelling is tested while the server stops sending, does not answer and cannot be reached; nothing helps the hanging transfer along, and it must end within 2 seconds.
 - The fake whisper-cli and tinyasr-cli are one shell script, and on Windows a small program built from `FakeWhisper.cs` with the C# compiler that comes with Windows.
-- `scripts/check-tinyasr-in-apk.py <apk>` checks the real `libtinyasr_cli.so` in an APK (arm64-v8a only, 16 KB pages); CI runs it on the debug APK.
+- `scripts/check-tinyasr-in-apk.py <apk>` checks the real `libtinyasr_cli.so` in an APK (arm64-v8a only, 16 KB pages); CI runs it on the debug APK and, before publishing, on the release APK.
 - Everything else covers formats, limits, transcript parsing, analysis, text and updates.
 
 ## Manual smoke test: HONOR Magic V2
@@ -47,6 +48,9 @@ With the debug build (`PKG=dev.bitsbots.tldh.debug`):
 4. Listen to single words at the start, in the middle and at the end of a note of several minutes: the word is in the snippet.
 5. Share a note with times of day, durations and amounts: unsure ones are marked under "Stellen prüfen", "Termine & Zahlen" and in the transcript.
 6. Crash the app (see above) while a long note is recognized with "Schnell", reopen: it continues with TinyASR ("Technische Details").
+7. Damage the model, keeping its size: `adb shell run-as $PKG dd if=/dev/zero of=files/tinyasr-models/fr-de.tzf bs=1000000 count=30 conv=notrunc`. Share a note: "Erkennung beschädigt". "Neu laden" processes the note.
+8. Damage it again, share a note, tap "Andere Erkennung wählen", then back: the question is still there. Choose "Ausgewogen": the note is processed with Whisper.
+9. Delete one file of the model (`run-as $PKG rm files/tinyasr-models/silero_vad.onnx`), restart the app: the settings say "Nicht vollständig geladen" with its size, and "Ungenutzte löschen" removes the rest.
 
 ## Manual test: speech that was not understood
 

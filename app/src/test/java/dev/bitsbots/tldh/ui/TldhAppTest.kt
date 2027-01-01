@@ -156,6 +156,72 @@ class TldhAppTest : EngineTestBase() {
     }
 
     @Test
+    fun aRecognitionThatFailsCanBeReplacedByAnotherOne() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(TinyAsrGerman)
+        killProcess()
+        quickOutput(QUICK_WORDS)
+        storedJob(JobStatus.READY)
+        inApp { activity ->
+            awaitText("Erkennung abgebrochen")
+            listOf("Erneut versuchen", "Andere Erkennung wählen", "Verwerfen").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+            compose.onNodeWithText("Andere Erkennung wählen").performClick()
+            awaitText("Verwenden und loslegen")
+            compose.onNode(hasText("Ausgewogen") and isSelected()).assertExists()
+            compose.onNodeWithText("Genau").assertExists()
+            compose.onNodeWithText("Schnell").assertDoesNotExist()
+
+            // Back leads to the question and deletes nothing.
+            activity.back()
+            awaitText("Erneut versuchen")
+            compose.onNodeWithText("Andere Erkennung wählen").performClick()
+            awaitText("Verwenden und loslegen")
+            compose.onNodeWithContentDescription("Schließen").performClick()
+            awaitText("Erneut versuchen")
+            assertEquals(JobStatus.TRANSCRIBING, onDisk().status)
+
+            compose.onNodeWithText("Andere Erkennung wählen").performClick()
+            awaitText("Verwenden und loslegen")
+            compose.onNodeWithText("Verwenden und loslegen").performClick()
+            awaitUi { (state as? TldhUiState.Result)?.transcription?.transcript == "Hallo Welt" }
+        }
+    }
+
+    @Test
+    fun damagedFilesAreNamedAndOfferedForANewDownload() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(TinyAsrGerman)
+        killProcess()
+        damageModel(TinyAsrGerman)
+        quickOutput(QUICK_DONE)
+        storedJob(JobStatus.READY)
+        inApp {
+            awaitText("Erkennung beschädigt")
+            compose.onNodeWithText("Neu laden · 34 MB").assertIsDisplayed()
+            compose.onNodeWithText("Andere Erkennung wählen").assertIsDisplayed()
+            compose.onNodeWithText("Erneut versuchen").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun theSettingsShowAHalfLoadedModelAndDeleteIt() {
+        installModel(TinyAsrGerman)
+        assertTrue(modelFile(TinyAsrGerman, TinyAsrGerman.voiceActivity).delete())
+        inApp {
+            awaitText("So geht's")
+            compose.onNodeWithContentDescription("Einstellungen").performClick()
+            awaitText("Ungenutzte löschen")
+            compose.onNodeWithText("Nicht vollständig geladen · 37 MB belegt", substring = true).assertExists()
+            compose.onNodeWithText("97 MB").assertExists()
+            compose.onNodeWithText("Ungenutzte löschen").performScrollTo().performClick()
+            compose.onNodeWithText("„Schnell“ (nicht vollständig geladen) wird gelöscht, das macht 37 MB frei. „Ausgewogen“ bleibt.").assertIsDisplayed()
+            compose.onNodeWithText("Löschen").performClick()
+            awaitText("Modell löschen")
+            compose.onNodeWithText("Nicht geladen · 34 MB Download", substring = true).assertExists()
+        }
+    }
+
+    @Test
     fun whisperUsersSeeTheOfferUntilTheyDeclineIt() {
         inApp {
             awaitText("Neu: Schnell")

@@ -50,7 +50,8 @@ val RecognitionModel.storageBytes: Long get() = files.sumOf { it.sizeBytes }
 val RecognitionModel.downloadLabel: String get() = megabytes(downloadBytes)
 val RecognitionModel.storageLabel: String get() = megabytes(storageBytes)
 
-fun megabytes(bytes: Long): String = "%.0f MB".format(Locale.GERMANY, bytes / 1_000_000.0)
+/** Whole megabytes; a small rest does not become nothing. */
+fun megabytes(bytes: Long): String = "%.0f MB".format(Locale.GERMANY, bytes.coerceAtLeast(1_000_000L) / 1_000_000.0)
 
 /** "Schnell": TinyASR with its French/German model, and Silero VAD, which finds the pauses for it. */
 object TinyAsrGerman : RecognitionModel {

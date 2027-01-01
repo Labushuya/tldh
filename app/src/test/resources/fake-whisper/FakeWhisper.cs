@@ -20,6 +20,8 @@ class FakeWhisper {
     if (mode == "hold") WaitForRelease(dir);
     if (mode == "killed") return 137;
     if (mode == "no-output") return 0;
+    // whisper-cli ends like this when it understands nothing.
+    if (mode == "empty") { File.WriteAllText(outBase + ".json", "{\"transcription\":[]}"); File.WriteAllText(outBase + ".txt", ""); return 0; }
     File.WriteAllText(outBase + ".json", "{\"transcription\":[{\"offsets\":{\"from\":0,\"to\":1000},\"text\":\" Hallo Welt\",\"tokens\":[{\"text\":\" Hallo\",\"offsets\":{\"from\":0,\"to\":500},\"p\":0.9},{\"text\":\" Welt\",\"offsets\":{\"from\":500,\"to\":1000},\"p\":0.3}]}]}");
     File.WriteAllText(outBase + ".txt", "Hallo Welt");
     if (mode == "block-state") Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(outBase), "state.json.tmp"));

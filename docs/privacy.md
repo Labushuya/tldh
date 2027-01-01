@@ -37,11 +37,11 @@ A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<
 - The original audio is only read. It is never copied in full to a shared location, never modified and never deleted by tl;dh. This holds for files from a messenger's media folder too; tl;dh has no permission to write there.
 - Nothing is sent anywhere. The job is processed on the device only.
 - A job ends, and its folder is deleted, when the user closes the result (X, back, or "Session löschen"), cancels or discards it, or shares or opens a new voice note. Closing the app, switching apps, rotating the phone, turning the display off or swiping the app away from the recents list does not end a job.
-- An error does not end a job as long as another attempt can work (storage full, recognition stopped, out of memory): tl;dh names the reason and offers "Erneut versuchen" and "Verwerfen". Only a file that is rejected or cannot be decoded ends the job right away.
+- An error does not end a job as long as another attempt can work (storage full, recognition stopped, out of memory): tl;dh names the reason and offers "Erneut versuchen", "Andere Erkennung wählen" and "Verwerfen". Only a file that is rejected or cannot be decoded ends the job right away.
 - When a voice note is interrupted or waits for the recognition model, leaving the screen with the back gesture deletes nothing. It is deleted only with "Verwerfen".
 - Without a recognition model (first use) the voice note is decoded and stored before the model download, so it waits in the job folder and not in the messenger.
 - A job older than 24 hours is deleted the next time tl;dh is opened: on start, and also when the user returns to the app while it is still in memory. A transcription that is running at that moment is finished first.
-- The job state is written atomically (temporary file, sync, rename), with a format version. A state that cannot be read or has an unknown version is deleted rather than shown.
+- The job state is written atomically (temporary file, sync, rename), with a format version. A damaged state or one with an unknown version is deleted rather than shown. If the phone cannot read the file at the moment, tl;dh asks whether to try again or discard it, and deletes it when it is a day old.
 
 ### After a crash or process kill
 

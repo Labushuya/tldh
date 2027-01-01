@@ -59,22 +59,42 @@ class JobStore(
                 out.fd.sync()
             }
             val target = File(dir, STATE_NAME).toPath()
-            try {
-                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+            whileHeld {
+                try {
+                    Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+                }
             }
         } catch (error: IOException) {
             throw JobStorageException("Auftrag konnte nicht gespeichert werden.", error)
         }
     }
 
-    /** Null for a missing, oversized, unreadable or unknown state. */
+    /**
+     * Null for a missing, oversized, malformed or unknown state. Throws if the file cannot be read at the
+     * moment: that says nothing about the job, so nobody may take it for a damaged one.
+     */
     fun read(id: String): JobRecord? {
         val file = File(dirOf(id), STATE_NAME)
         if (!file.isFile || file.length() > MAX_STATE_BYTES) return null
-        val record = JobCodec.decode(file.readText(Charsets.UTF_8)) ?: return null
+        val record = JobCodec.decode(whileHeld { file.readText(Charsets.UTF_8) }) ?: return null
         return record.takeIf { it.id == id }
+    }
+
+    /**
+     * Something else can hold a file for a moment, on a PC for example a virus scanner. Tries again for a
+     * quarter of a second before that counts as an error.
+     */
+    private fun <T> whileHeld(access: () -> T): T {
+        repeat(HELD_RETRIES) {
+            try {
+                return access()
+            } catch (_: IOException) {
+                Thread.sleep(HELD_WAIT_MS)
+            }
+        }
+        return access()
     }
 
     /** True only if the working copy exists and has exactly the size recorded when it was completed. */
@@ -104,6 +124,9 @@ class JobStore(
             .forEach { JobFileGuard.delete(dirOf(id), it) }
     }
 
+    /** The ids of all jobs, also of those whose state cannot be read. Blocking. */
+    fun ids(): List<String> = root.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(TRASH_PREFIX) }.map { it.name }
+
     /** Deletes a job folder through the guard. Blocking. */
     fun discard(id: String): Boolean = JobFileGuard.delete(root, dirOf(id))
 
@@ -116,13 +139,20 @@ class JobStore(
 
     /**
      * Start-up: removes retired, unreadable and non-job entries, keeps only the newest job and
-     * decides what to do with it. Blocking.
+     * decides what to do with it. Throws without deleting a job if its state cannot be read at the
+     * moment. Blocking.
      */
     fun recover(nowMs: Long): Recovery? {
         purgeRetired()
         val readable = mutableListOf<Pair<JobRecord, Boolean>>()
         root.listFiles().orEmpty().forEach { entry ->
-            val record = if (entry.isDirectory) read(entry.name) else null
+            val record = try {
+                if (entry.isDirectory) read(entry.name) else null
+            } catch (unreadable: IOException) {
+                // It stays for another try, but like every job not longer than a day.
+                if (nowMs - entry.lastModified() < JobRecovery.MAX_AGE_MS) throw unreadable
+                null
+            }
             if (record == null) {
                 JobFileGuard.delete(root, entry)
             } else {
@@ -152,5 +182,7 @@ class JobStore(
         private const val TRASH_PREFIX = ".trash-"
         private const val LEGACY_PREFIX = "tldh-session-"
         private const val MAX_STATE_BYTES = 2L * 1024L * 1024L
+        private const val HELD_RETRIES = 5
+        private const val HELD_WAIT_MS = 50L
     }
 }

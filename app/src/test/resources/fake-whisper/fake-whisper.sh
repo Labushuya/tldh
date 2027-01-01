@@ -28,6 +28,8 @@ echo "[00:00:00.000 --> 00:00:01.000]  Hallo Welt"
 [ "$mode" = "hold" ] && wait_for_release
 [ "$mode" = "killed" ] && exit 137
 [ "$mode" = "no-output" ] && exit 0
+# whisper-cli ends like this when it understands nothing.
+[ "$mode" = "empty" ] && { printf '%s' '{"transcription":[]}' > "$out.json"; : > "$out.txt"; exit 0; }
 printf '%s' '{"transcription":[{"offsets":{"from":0,"to":1000},"text":" Hallo Welt","tokens":[{"text":" Hallo","offsets":{"from":0,"to":500},"p":0.9},{"text":" Welt","offsets":{"from":500,"to":1000},"p":0.3}]}]}' > "$out.json"
 printf '%s' 'Hallo Welt' > "$out.txt"
 # A folder in the place of the temporary state file makes storing the finished result fail.

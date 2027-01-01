@@ -14,8 +14,10 @@ import dev.bitsbots.tldh.job.JobRecord
 import dev.bitsbots.tldh.job.JobRecovery
 import dev.bitsbots.tldh.job.JobStatus
 import dev.bitsbots.tldh.job.JobStore
+import dev.bitsbots.tldh.job.Recovery
 import dev.bitsbots.tldh.job.RecoveryAction
 import dev.bitsbots.tldh.summarization.RuleBasedSummaryEngine
+import dev.bitsbots.tldh.transcription.DamagedModelException
 import dev.bitsbots.tldh.transcription.DeviceProfiler
 import dev.bitsbots.tldh.transcription.PcmAudioPreparer
 import dev.bitsbots.tldh.transcription.RecognitionEngine
@@ -24,6 +26,8 @@ import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.RecognitionModelStore
 import dev.bitsbots.tldh.transcription.RecognitionModels
 import dev.bitsbots.tldh.transcription.RecognitionRequest
+import dev.bitsbots.tldh.transcription.RecognizerExitException
+import dev.bitsbots.tldh.transcription.RecognizerOutputException
 import dev.bitsbots.tldh.transcription.Recognizers
 import dev.bitsbots.tldh.transcription.RunDiagnostics
 import dev.bitsbots.tldh.transcription.SpeechGaps
@@ -114,7 +118,8 @@ class TldhEngine private constructor(private val context: Context) {
             installed = modelStore.installed(offeredModels),
             active = modelStore.active(offeredModels),
             download = null,
-            error = null
+            error = null,
+            unfinished = modelStore.unfinished(offeredModels)
         )
     )
     val models: StateFlow<ModelUiState> = _models.asStateFlow()
@@ -149,6 +154,9 @@ class TldhEngine private constructor(private val context: Context) {
 
     /** The shared audio while its working copy is not complete, so preparing it can be tried again. */
     private var unprepared: PendingAudio? = null
+
+    /** Jobs of an earlier run that could not be read at the start. Nothing else is known about them. */
+    private var unreadable: List<String> = emptyList()
 
     /** What came in while the job of an earlier run was still being read; that job is then not opened. */
     private var newNoteWaiting = false
@@ -325,10 +333,18 @@ class TldhEngine private constructor(private val context: Context) {
                         }
                     )
                 )
+            } catch (error: RecognizerExitException) {
+                if (!error.killed) checkFiles(model)
+                throw error
+            } catch (error: RecognizerOutputException) {
+                checkFiles(model)
+                throw error
             } finally {
                 sampler.cancel()
             }
         }
+        // A model that changed on the phone mostly runs without an error and understands nothing.
+        if (run.transcript.isBlank()) checkFiles(model)
         val performance = withContext(Dispatchers.IO) {
             probe.sample(100)
             val pcmDurationMs = pcm.length() / 2 * 1000 / start.sampleRate
@@ -371,6 +387,13 @@ class TldhEngine private constructor(private val context: Context) {
         val remaining = FINISH_ANIMATION_MS - (SystemClock.elapsedRealtime() - summarizeStarted)
         if (uiVisible && remaining > 0) delay(remaining)
         return result
+    }
+
+    /** If files of [model] are damaged, they are deleted and the run has failed: the user can load them again. */
+    private suspend fun checkFiles(model: RecognitionModel) = withContext(Dispatchers.IO) {
+        if (!modelStore.removeDamaged(model)) return@withContext
+        rereadModels()
+        throw DamagedModelException(model)
     }
 
     /**
@@ -442,7 +465,8 @@ class TldhEngine private constructor(private val context: Context) {
         val record = activeRecord
         return when {
             record?.status == JobStatus.DONE -> interrupted(record, RunFailures.RESULT_NOT_SHOWN)
-            record != null && record.status != JobStatus.PREPARING -> interrupted(record, RunFailures.describe(error))
+            record != null && record.status != JobStatus.PREPARING ->
+                interrupted(record, RunFailures.describe(error), damaged = error is DamagedModelException)
             RunFailures.isTemporary(error) -> interrupted(record, RunFailures.describe(error))
             else -> {
                 endActiveJob()
@@ -455,8 +479,16 @@ class TldhEngine private constructor(private val context: Context) {
         }
     }
 
-    private fun interrupted(record: JobRecord?, problem: RunProblem) =
-        TldhUiState.Interrupted(title = record?.title ?: unprepared?.let { UiText.title(it.origin) }.orEmpty(), problem = problem)
+    private fun interrupted(record: JobRecord?, problem: RunProblem, damaged: Boolean = false): TldhUiState.Interrupted {
+        // Another recognition helps only once the recording is complete, and no more when there is a result.
+        val open = record?.takeIf { it.status == JobStatus.READY || it.status == JobStatus.TRANSCRIBING }
+        return TldhUiState.Interrupted(
+            title = record?.title ?: unprepared?.let { UiText.title(it.origin) } ?: "Sprachnachricht",
+            problem = problem,
+            triedWith = open?.let { RecognitionModels.byId(it.modelId) ?: _models.value.active },
+            damaged = damaged
+        )
+    }
 
     /**
      * Transcribes a stored job again, from its working copy and with the model it was started with. If
@@ -507,11 +539,13 @@ class TldhEngine private constructor(private val context: Context) {
      */
     private fun endActiveJob() {
         unprepared = null
-        val record = activeRecord ?: return
+        val ended = listOfNotNull(activeRecord?.id) + unreadable
         activeRecord = null
-        val retired = jobStore.retire(record.id)
+        unreadable = emptyList()
+        if (ended.isEmpty()) return
+        val left = ended.filterNot { jobStore.retire(it) }
         scope.launch(Dispatchers.IO) {
-            if (!retired) jobStore.discard(record.id)
+            left.forEach { jobStore.discard(it) }
             jobStore.purgeRetired()
         }
     }
@@ -522,12 +556,27 @@ class TldhEngine private constructor(private val context: Context) {
      * itself runs as [processingJob]; whoever waits for the restore only waits for the decision.
      */
     private suspend fun restoreOpenJob() {
-        val recovered = runCatching {
-            withContext(Dispatchers.IO) {
-                jobStore.wipeLegacySessions(listOf(context.cacheDir, context.filesDir))
-                jobStore.recover(System.currentTimeMillis())
+        val recovered = try {
+            readOpenJob()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Open job not readable: ${error.javaClass.simpleName}")
+            unreadable = withContext(Dispatchers.IO) { jobStore.ids() }
+            when {
+                newNoteWaiting -> Unit
+                cancelWaiting -> endSession(TOAST_CANCELLED)
+                unreadable.isNotEmpty() -> _flow.value = interrupted(null, RunFailures.NOT_READABLE)
             }
-        }.getOrNull() ?: return
+            return
+        }
+        if (unreadable.isNotEmpty()) {
+            // Read at the second try: whatever comes of it replaces the question.
+            unreadable = emptyList()
+            _flow.value = TldhUiState.Idle
+        }
+        if (recovered == null) return
         val record = recovered.record
         val action = recovered.action
         if (action is RecoveryAction.Discard) {
@@ -551,6 +600,11 @@ class TldhEngine private constructor(private val context: Context) {
                 if (record.status == JobStatus.DONE) RunFailures.RESULT_NOT_SHOWN else RunFailures.INTERRUPTED
             )
         }
+    }
+
+    private suspend fun readOpenJob(): Recovery? = withContext(Dispatchers.IO) {
+        jobStore.wipeLegacySessions(listOf(context.cacheDir, context.filesDir))
+        jobStore.recover(System.currentTimeMillis())
     }
 
     /**
@@ -584,17 +638,39 @@ class TldhEngine private constructor(private val context: Context) {
         scope.launch { storeIfPossible(shown) }
     }
 
-    /** "Erneut versuchen": prepares, transcribes or shows the voice note again, whatever is missing. */
+    /** "Erneut versuchen": reads, prepares, transcribes or shows the voice note again, whatever is missing. */
     fun retryInterrupted() {
         if (_flow.value !is TldhUiState.Interrupted || processingJob?.isActive == true) return
         val pending = unprepared
         val record = activeRecord
         when {
+            unreadable.isNotEmpty() -> processingJob = scope.launch { restoreOpenJob() }
             pending != null -> process(pending)
             record == null -> endSession(null)
             record.status == JobStatus.DONE -> processingJob = scope.launch { openStoredResult(record) }
             else -> processingJob = scope.launch { resumeJob(record) }
         }
+    }
+
+    /** "Andere Erkennung wählen": the voice note stays as it is until one is picked. */
+    fun chooseOtherRecognition() {
+        val state = _flow.value
+        if (state is TldhUiState.Interrupted && state.triedWith != null && processingJob?.isActive != true) {
+            _flow.value = TldhUiState.ChooseRecognition(state, reload = false)
+        }
+    }
+
+    /** "Neu laden" after the files of a recognition turned out to be damaged. */
+    fun reloadRecognition() {
+        val state = _flow.value
+        if (state !is TldhUiState.Interrupted || !state.damaged || state.triedWith == null) return
+        _flow.value = TldhUiState.ChooseRecognition(state, reload = true)
+        downloadModel(state.triedWith)
+    }
+
+    /** Back to the question whether to retry or discard. */
+    fun closeChoice() {
+        _flow.update { if (it is TldhUiState.ChooseRecognition) it.interrupted else it }
     }
 
     /** "Verwerfen" */
@@ -629,7 +705,7 @@ class TldhEngine private constructor(private val context: Context) {
         }
         // Not only Processing: a resumed job counts its attempt before it shows up as that, and a job
         // that failed or was interrupted too often is waiting for an answer.
-        val unfinished = (activeRecord != null || unprepared != null) && activeRecord?.status != JobStatus.DONE
+        val unfinished = (activeRecord != null || unprepared != null || unreadable.isNotEmpty()) && activeRecord?.status != JobStatus.DONE
         if (unfinished || _flow.value is TldhUiState.Processing) endSession(TOAST_CANCELLED)
     }
 
@@ -664,7 +740,8 @@ class TldhEngine private constructor(private val context: Context) {
     private fun rereadModels() {
         val installed = modelStore.installed(offeredModels)
         val active = modelStore.active(offeredModels)
-        _models.update { it.copy(installed = installed, active = active) }
+        val unfinished = modelStore.unfinished(offeredModels)
+        _models.update { it.copy(installed = installed, active = active, unfinished = unfinished) }
     }
 
     fun downloadModel(spec: RecognitionModel) {
@@ -689,6 +766,7 @@ class TldhEngine private constructor(private val context: Context) {
                 throw cancelled
             } catch (error: Throwable) {
                 Log.w(TAG, "Model download failed", error)
+                withContext(Dispatchers.IO) { rereadModels() }
                 _models.update { it.copy(download = null, error = RunFailures.describeDownload(error)) }
             }
         }
@@ -702,9 +780,15 @@ class TldhEngine private constructor(private val context: Context) {
     /** After setup: continue with the voice note that is waiting, with the model just chosen. */
     private fun continueAfterSetup() {
         val record = activeRecord ?: return
-        if (_flow.value == TldhUiState.NeedsModel && processingJob?.isActive != true) {
-            processingJob = scope.launch { resumeJob(record.copy(modelId = null)) }
+        if (processingJob?.isActive == true) return
+        val next = when (_flow.value) {
+            TldhUiState.NeedsModel -> record.copy(modelId = null)
+            // The failures so far were those of another recognition (or of damaged files).
+            is TldhUiState.ChooseRecognition -> record.copy(modelId = null, attempts = 0)
+            else -> return
         }
+        activeRecord = next
+        processingJob = scope.launch { resumeJob(next) }
     }
 
     private fun startWorkService() {

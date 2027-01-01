@@ -59,4 +59,22 @@ class RecognitionModelsTest {
         assertEquals(WhisperModelCatalog.models, state(TinyAsrGerman, TinyAsrGerman, WhisperModelCatalog.base, WhisperModelCatalog.small).unused)
         assertTrue(state(TinyAsrGerman, TinyAsrGerman).unused.isEmpty())
     }
+
+    @Test
+    fun aSetupStartsWithWhatNeedsNoDownload() {
+        val (base, small) = WhisperModelCatalog.models
+        assertSame(TinyAsrGerman, state(null).suggestion)
+        assertSame(small, state(small, base, small).suggestion)
+        // "Schnell" has failed: the others are left.
+        fun without(state: ModelUiState) = state.copy(offered = state.offered - TinyAsrGerman)
+        assertSame(small, without(state(TinyAsrGerman, TinyAsrGerman, small)).suggestion)
+        assertSame(base, without(state(TinyAsrGerman, TinyAsrGerman)).suggestion)
+    }
+
+    @Test
+    fun aSmallRestIsNotShownAsNothing() {
+        assertEquals("1 MB", megabytes(1))
+        assertEquals("1 MB", megabytes(1_400_000))
+        assertEquals("39 MB", megabytes(39_217_393))
+    }
 }

@@ -46,8 +46,22 @@ sealed interface TldhUiState {
     /** The file can't be used; there is no voice note open any more. */
     data class Error(val title: String, val message: String) : TldhUiState
 
-    /** The voice note is still there, but [problem] stopped it: the user retries or discards it. */
-    data class Interrupted(val title: String, val problem: RunProblem) : TldhUiState
+    /** The voice note is still there, but [problem] stopped it: the user retries it, takes another recognition or discards it. */
+    data class Interrupted(
+        val title: String,
+        val problem: RunProblem,
+        /** The recognition it was tried with. Null if another one would not help, e.g. because there is a result already. */
+        val triedWith: RecognitionModel? = null,
+        /** The files of [triedWith] were damaged and are deleted: they have to be loaded again. */
+        val damaged: Boolean = false
+    ) : TldhUiState
+
+    /** The user picks the recognition for the voice note that [interrupted] stopped. Closing leads back there. */
+    data class ChooseRecognition(
+        val interrupted: Interrupted,
+        /** Load the damaged recognition again instead of taking another one. */
+        val reload: Boolean
+    ) : TldhUiState
 }
 
 data class ModelDownload(val spec: RecognitionModel, val progress: Float)
@@ -59,13 +73,24 @@ data class ModelUiState(
     val installed: List<RecognitionModel>,
     val active: RecognitionModel?,
     val download: ModelDownload?,
-    val error: String?
+    val error: String?,
+    /** Not complete, but on the phone: a download that ended too early, with the bytes it takes up. */
+    val unfinished: Map<RecognitionModel, Long> = emptyMap()
 ) {
     val runtimeAvailable: Boolean get() = offered.isNotEmpty()
-    val storageBytes: Long get() = installed.sumOf { it.storageBytes }
+    val storageBytes: Long get() = installed.sumOf { it.storageBytes } + unfinished.values.sum()
 
-    /** Installed, but another model is in use: can be deleted without having to load anything again. */
-    val unused: List<RecognitionModel> get() = installed.filter { it != active }
+    /** What a setup selects first: nothing has to be loaded if something is there, else the recommendation. */
+    val suggestion: RecognitionModel?
+        get() = active?.takeIf { it in offered }
+            ?: installed.firstOrNull { it in offered }
+            ?: recommended.takeIf { it in offered }
+            ?: offered.firstOrNull()
+
+    /** Not in use: can be deleted without having to load anything again for the next voice note. */
+    val unused: List<RecognitionModel> get() = installed.filter { it != active } + unfinished.keys
+
+    fun bytesOf(model: RecognitionModel): Long = unfinished[model] ?: model.storageBytes
 
     /** Somebody who set up Whisper in an earlier version and does not have "Schnell" yet. */
     val suggestsQuick: Boolean

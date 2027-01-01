@@ -4,13 +4,16 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -23,7 +26,11 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -44,6 +51,7 @@ class RecognitionModelStoreTest {
     private val requests = mutableListOf<String>()
 
     /** Sends only the first half of a file until this is open. */
+    @Volatile
     private var rest = CountDownLatch(0)
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = Executors.newCachedThreadPool()
@@ -175,22 +183,84 @@ class RecognitionModelStoreTest {
         assertFalse(store.isInstalled(model))
     }
 
-    @Test
-    fun cancellingLeavesNothingBehindAndTheNextTryWorks() {
-        rest = CountDownLatch(1)
-        runBlocking {
-            val started = CompletableDeferred<Unit>()
-            val running = async(Dispatchers.Default) { store.download(model) { started.complete(Unit) } }
-            started.await()
-            assertTrue(filesOnDisk().toString(), filesOnDisk().single().endsWith(".part"))
-            val cancelled = async(Dispatchers.Default) { running.cancelAndJoin() }
-            rest.countDown()
-            cancelled.await()
-        }
+    /** Cancels a download that hangs, once [hanging] says so. Nobody helps it along: the server stays silent. */
+    private fun assertCancelsAtOnce(store: RecognitionModelStore, hanging: suspend (started: CompletableDeferred<Unit>) -> Unit) = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        // Not a child of this block, which would otherwise wait for it as long as it hangs.
+        val running = CoroutineScope(Dispatchers.Default).launch { store.download(model) { started.complete(Unit) } }
+        withTimeout(20_000) { hanging(started) }
+        running.cancel()
+        assertNotNull("Still not cancelled after 2 s", withTimeoutOrNull(2_000) { running.join() })
         assertEquals(emptySet<String>(), filesOnDisk())
         assertFalse(store.isInstalled(model))
+    }
+
+    @Test
+    fun cancellingWhileTheServerStopsSendingWorksAtOnceAndTheNextTryToo() {
+        rest = CountDownLatch(1)
+        assertCancelsAtOnce(store) { started ->
+            started.await()
+            assertTrue(filesOnDisk().toString(), filesOnDisk().single().endsWith(".part"))
+        }
+        // The first transfer is still open and must not get in the way.
+        rest = CountDownLatch(0)
         assertNull(download())
         assertTrue(store.isInstalled(model))
+    }
+
+    @Test
+    fun cancellingWhileTheServerDoesNotAnswerWorksAtOnce() {
+        // Accepts the connection (the system does that) and never says anything.
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { silent ->
+            model = TestModel(listOf(model.files[0].copy(url = "http://127.0.0.1:${silent.localPort}/speech")))
+            assertCancelsAtOnce(store) { silent.accept().getInputStream().read() }
+        }
+    }
+
+    @Test
+    fun cancellingWhileThereIsNoConnectionYetWorksAtOnce() {
+        val connecting = CompletableDeferred<Unit>()
+        val never = CountDownLatch(1)
+        // Connecting reacts neither to an interrupt nor to disconnect, like a phone that waits for a dead network.
+        val offline = RecognitionModelStore(app, open = { url ->
+            object : HttpURLConnection(URL(url)) {
+                override fun connect() = Unit
+                override fun usingProxy() = false
+                override fun disconnect() = waitForever()
+                override fun getResponseCode(): Int = -1.also { waitForever() }
+
+                private fun waitForever() {
+                    connecting.complete(Unit)
+                    while (never.count > 0) runCatching { never.await() }
+                }
+            }
+        })
+        assertCancelsAtOnce(offline) { connecting.await() }
+        never.countDown()
+    }
+
+    @Test
+    fun aFileThatChangedOnThePhoneIsFoundDeletedAndLoadedAgain() {
+        assertNull(download())
+        assertFalse(store.removeDamaged(model))
+        assertTrue(store.isInstalled(model))
+
+        RandomAccessFile(store.filesOf(model)[0], "rw").use { file ->
+            file.seek(350_000)
+            val byte = file.read()
+            file.seek(350_000)
+            file.write(byte xor 1)
+        }
+        assertTrue("Same size, so it looks complete", store.isInstalled(model))
+        assertTrue(store.removeDamaged(model))
+        assertEquals(setOf("pauses"), filesOnDisk())
+        assertEquals(mapOf<RecognitionModel, Long>(model to pauses.size.toLong()), store.unfinished(listOf(model)))
+
+        requests.clear()
+        assertNull(download())
+        assertEquals(listOf("/speech"), requests)
+        assertFalse(store.removeDamaged(model))
+        assertEquals(emptyMap<RecognitionModel, Long>(), store.unfinished(listOf(model)))
     }
 
     @Test

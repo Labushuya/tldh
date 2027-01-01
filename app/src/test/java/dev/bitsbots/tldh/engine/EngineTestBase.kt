@@ -12,10 +12,13 @@ import dev.bitsbots.tldh.job.JobStore
 import dev.bitsbots.tldh.share.SharedAudio
 import dev.bitsbots.tldh.transcription.ModelFile
 import dev.bitsbots.tldh.transcription.RecognitionModel
+import dev.bitsbots.tldh.transcription.RecognitionModelStore
+import dev.bitsbots.tldh.transcription.RecognitionModels
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import dev.bitsbots.tldh.transcription.WhisperModelCatalog
 import dev.bitsbots.tldh.ui.AudioOrigin
 import dev.bitsbots.tldh.ui.PendingAudio
+import dev.bitsbots.tldh.updates.Checksum
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import org.junit.After
@@ -53,13 +56,19 @@ abstract class EngineTestBase {
         quickOutput(QUICK_WORDS, QUICK_DONE)
         app.applicationInfo.nativeLibraryDir = lib.absolutePath
         jobs = File(app.noBackupFilesDir, "jobs")
+        RecognitionModelStore.checksum = { file ->
+            if (file in damagedFiles) "changed" else RecognitionModels.all.flatMap { it.files }.first { it.fileName == file.name }.sha256
+        }
         installModel()
         whisper("ok")
         killProcess()
     }
 
     @After
-    fun tearDownEngine() = killProcess()
+    fun tearDownEngine() {
+        killProcess()
+        RecognitionModelStore.checksum = Checksum::sha256
+    }
 
     protected val engine: TldhEngine get() = TldhEngine.get(app)
     protected val state get() = engine.flow.value
@@ -75,15 +84,22 @@ abstract class EngineTestBase {
         shadowOf(app).clearStartedServices()
     }
 
+    /** Files of the right size without content; [RecognitionModelStore.checksum] takes them for the real ones. */
     protected fun installModel(model: RecognitionModel = WhisperModelCatalog.base) = model.files.forEach { file ->
         val target = modelFile(model, file).apply { parentFile!!.mkdirs() }
         RandomAccessFile(target, "rw").use { it.setLength(file.sizeBytes) }
+        damagedFiles -= target
     }
+
+    /** The first file of [model] keeps its size but not its content. */
+    protected fun damageModel(model: RecognitionModel): File = modelFile(model, model.files.first()).also { damagedFiles += it }
+
+    private val damagedFiles = mutableSetOf<File>()
 
     protected fun removeModel(model: RecognitionModel = WhisperModelCatalog.base) =
         model.files.forEach { assertTrue(modelFile(model, it).delete()) }
 
-    private fun modelFile(model: RecognitionModel, file: ModelFile) = File(app.filesDir, "${model.directory}/${file.fileName}")
+    protected fun modelFile(model: RecognitionModel, file: ModelFile) = File(app.filesDir, "${model.directory}/${file.fileName}")
 
     /** What the fake tinyasr-cli prints, line by line. */
     protected fun quickOutput(vararg lines: String) = File(lib, "tinyasr-output.txt").writeText(lines.joinToString("\n"))
@@ -91,7 +107,7 @@ abstract class EngineTestBase {
     /** Whether a tinyasr-cli has run to its end instead of being killed. */
     protected fun quickEnded() = File(lib, "tinyasr-ended").isFile
 
-    /** ok, hold (until [releaseWhisper]), killed, no-output, block-state: see resources/fake-whisper. */
+    /** ok, hold (until [releaseWhisper]), killed, no-output, empty, block-state: see resources/fake-whisper. */
     protected fun whisper(mode: String) {
         File(lib, "release").delete()
         File(lib, "mode.txt").writeText(mode)

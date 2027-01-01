@@ -68,7 +68,10 @@ object Recognizers {
 }
 
 /** A recognizer ended with an error. Exit codes above 128 mean it was killed by a signal. */
-class RecognizerExitException(val exitCode: Int, message: String) : IllegalStateException(message)
+class RecognizerExitException(val exitCode: Int, message: String) : IllegalStateException(message) {
+    /** 128 + SIGKILL: Android ended the process, usually because memory ran out. */
+    val killed: Boolean get() = exitCode == 137
+}
 
 class RecognizerTimeoutException(message: String) : IllegalStateException(message)
 

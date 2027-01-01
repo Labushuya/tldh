@@ -2,6 +2,7 @@ package dev.bitsbots.tldh.engine
 
 import android.media.MediaCodec
 import dev.bitsbots.tldh.job.JobStorageException
+import dev.bitsbots.tldh.transcription.DamagedModelException
 import dev.bitsbots.tldh.transcription.ModelDownloadException
 import dev.bitsbots.tldh.transcription.RecognizerExitException
 import dev.bitsbots.tldh.transcription.RecognizerOutputException
@@ -25,6 +26,11 @@ object RunFailures {
         "Die Sprachnachricht ist fertig erkannt, aber das Ergebnis ließ sich nicht anzeigen. Soll tl;dh es noch einmal versuchen?"
     )
 
+    val NOT_READABLE = RunProblem(
+        "Gerade nicht lesbar",
+        "Deine offene Sprachnachricht ist noch da, aber tl;dh kann sie im Moment nicht vom Speicher des Handys lesen. Soll tl;dh es noch einmal versuchen?"
+    )
+
     /**
      * Whether the same audio can still work although its working copy could not be made. False means
      * the file itself is the problem: rejected, unreadable or not decodable.
@@ -37,12 +43,15 @@ object RunFailures {
     fun describe(error: Throwable): RunProblem {
         val causes = causes(error)
         val exit = causes.firstNotNullOfOrNull { it as? RecognizerExitException }
+        val damaged = causes.firstNotNullOfOrNull { it as? DamagedModelException }
         val (headline, message) = when {
+            damaged != null ->
+                "Erkennung beschädigt" to "Die Dateien von „${damaged.model.qualityLabel}“ haben sich auf dem Handy verändert, deshalb konnte tl;dh nichts erkennen. Lade sie neu, dann geht es mit deiner Sprachnachricht weiter."
             causes.any { isStorageFull(it) } ->
                 "Zu wenig Speicherplatz" to "Auf dem Handy ist nicht genug Speicher frei, um die Sprachnachricht zu verarbeiten. Gib etwas Platz frei und versuche es dann erneut."
             causes.any { it is JobStorageException } ->
                 "Speichern nicht möglich" to "tl;dh konnte seine Arbeitsdaten nicht auf dem Handy ablegen. Prüfe den freien Speicherplatz und versuche es dann erneut."
-            causes.any { it is OutOfMemoryError } || exit?.exitCode == EXIT_SIGKILL ->
+            causes.any { it is OutOfMemoryError } || exit?.killed == true ->
                 "Erkennung abgebrochen" to "Die Erkennung wurde beendet, wahrscheinlich war der Arbeitsspeicher knapp. Schließe andere Apps und versuche es dann erneut."
             causes.any { it is RecognizerTimeoutException } ->
                 "Erkennung abgebrochen" to "Die Erkennung hat zu lange gedauert und wurde beendet. Lass tl;dh beim nächsten Versuch am besten geöffnet."
@@ -75,7 +84,7 @@ object RunFailures {
         causes.firstNotNullOfOrNull { cause ->
             when {
                 cause is RecognizerExitException -> "Erkennung beendet, Code ${cause.exitCode}"
-                cause is RecognizerTimeoutException || cause is RecognizerOutputException || cause is JobStorageException -> cause.message
+                cause is RecognizerTimeoutException || cause is RecognizerOutputException || cause is JobStorageException || cause is DamagedModelException -> cause.message
                 cause is MediaCodec.CodecException -> "Audiodecoder, Code ${cause.errorCode}"
                 isStorageFull(cause) -> "Speicher voll"
                 else -> null
@@ -92,8 +101,5 @@ object RunFailures {
 
     private val STORAGE_FULL = listOf("ENOSPC", "EDQUOT", "No space left", "Not enough space", "quota exceeded")
     private val DECODER_BUSY = setOf(MediaCodec.CodecException.ERROR_INSUFFICIENT_RESOURCE, MediaCodec.CodecException.ERROR_RECLAIMED)
-
-    /** 128 + SIGKILL: Android ended the process, usually because memory ran out. */
-    private const val EXIT_SIGKILL = 137
     private const val MAX_CAUSES = 8
 }

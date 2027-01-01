@@ -6,7 +6,7 @@
 ACTION_SEND intent (share)        ACTION_OPEN_DOCUMENT ("Audiodatei öffnen")
   ↓                                 ↓
 MainActivity (handles the intent once) → TldhEngine (process-wide; state machine
-                                          Idle → Processing → Result | NeedsModel | Interrupted | Error)
+                                          Idle → Processing → Result | NeedsModel | Interrupted ⇄ ChooseRecognition | Error)
   ↓                                        ↘ TldhWorkService (foreground service + wake lock while work runs)
   ↓
 JobStore (job folder in noBackupFilesDir/jobs, atomic state.json, restore on start; JobFileGuard is the only delete path for voice-note data)
@@ -40,11 +40,13 @@ Close result → job folder removed (retire, then delete) → Start with confirm
 
 - `PREPARING` → `READY` (working copy complete) → `TRANSCRIBING` → `DONE`, stored in `state.json` before the next step starts.
 - The voice note is always decoded first. Without an installed model it stays `READY` and the setup screen (`NeedsModel`) waits for the download.
-- From `READY` on, an error leads to `Interrupted` ("Erneut versuchen" / "Verwerfen") and keeps the job; `engine/RunFailures.kt` turns the error into a reason and decides whether a failure before `READY` is the file's fault (`Error`, job deleted) or temporary (`Interrupted`).
+- From `READY` on, an error leads to `Interrupted` ("Erneut versuchen" / "Andere Erkennung wählen" / "Verwerfen") and keeps the job; `engine/RunFailures.kt` turns the error into a reason and decides whether a failure before `READY` is the file's fault (`Error`, job deleted) or temporary (`Interrupted`).
+- "Andere Erkennung wählen" leads to `ChooseRecognition`: the job stays as it is until a recognition is picked and, if necessary, loaded. Then it runs with that one, and its attempts are counted from the beginning. Closing leads back to the question.
 - Two counters in `state.json` prevent crash loops: `attempts` is stored before an automatic restart changes the screen or starts the service, `resultOpens` before a finished result is shown; the screen resets it once the result was visible. After two failures the user is asked.
 - `TldhEngine.onVisible()` (activity `onStart`) deletes an expired job that is not running and starts the work service again if Android refused or ended it.
 - Ending a job renames its folder on the main thread (it must be off the list before anything else happens) and deletes the files on `Dispatchers.IO`.
 - `state.json` holds the id of the model a run was started with (`modelId`, missing in older files). A restart continues with that one; if it was deleted, the setup asks (`NeedsModel`) instead of failing.
+- A `state.json` that is held by something else for a moment is read (and replaced) again for a quarter of a second. If it stays unreadable, the app asks ("Gerade nicht lesbar") and deletes nothing; only what has been lying there for a day is removed.
 - Each whisper run uses its own file names, so a child process that outlived the app cannot write into the run that continues the job. TinyASR writes no files. `JobStore.removeRunFiles` removes what a dead run left before any recognizer starts.
 
 ### Recognizers and models
@@ -52,6 +54,9 @@ Close result → job folder removed (retire, then delete) → Start with confirm
 - `SpeechRecognizer` (transcription/SpeechRecognizer.kt) turns the working copy into words with times and probabilities. It keeps no state, gets everything in a `RecognitionRequest` and reports progress through a `RecognitionListener`; `CliProcess` runs the child process, its time limit and its end on cancel. The engine, the job state and the screens only know `RecognitionEngine` and `RecognitionModel`.
 - To add a recognizer: an entry in `RecognitionEngine`, an implementation in `Recognizers.locate` and its models in `RecognitionModels`.
 - `RecognitionModelStore` downloads a model's files one by one: size and SHA-256 are checked before and after unpacking, a file gets its final name only when it is complete, and the next try loads only what is missing.
+- The network has a thread of its own (`RecognitionModelStore.received`), because neither connecting nor reading reacts to a cancelled coroutine. Cancelling leaves that thread behind at once; it holds no file.
+- If a recognizer understands nothing or ends with an error, the checksums of its model files are compared again. Damaged files are deleted, and the app offers to load them again. A run that Android ended for lack of memory (code 137) is not a reason to check.
+- Files of a model that is not complete count as used storage and can be deleted in the settings.
 - Output that is cut off or unreadable is a failed run, never a shortened transcript. A word without a probability counts as unsure.
 - `RecognitionResult.speech` is optional: where the recognizer's own voice detection hears speech. `SpeechGaps` uses it if it is there and works without it.
 - The thread rule (cores with at least 70 % of the top clock, 2 to 6) is the same for all recognizers.

@@ -41,6 +41,7 @@ import dev.bitsbots.tldh.ui.screens.QuickOffer
 import dev.bitsbots.tldh.ui.screens.RecognitionStatus
 import dev.bitsbots.tldh.ui.screens.ResultScreen
 import dev.bitsbots.tldh.ui.screens.SettingsScreen
+import dev.bitsbots.tldh.ui.screens.SetupReason
 import dev.bitsbots.tldh.ui.screens.SetupScreen
 import dev.bitsbots.tldh.ui.screens.StartScreen
 import dev.bitsbots.tldh.ui.screens.StatusTone
@@ -73,6 +74,7 @@ private sealed interface Screen {
                 is TldhUiState.Result -> "result"
                 is TldhUiState.Error -> "error"
                 is TldhUiState.Interrupted -> "interrupted"
+                is TldhUiState.ChooseRecognition -> "choose"
             }
     }
 }
@@ -174,6 +176,7 @@ fun TldhApp(
             flow is TldhUiState.Result -> engine.endSession(TldhEngine.TOAST_SESSION_DELETED)
             flow is TldhUiState.Processing -> engine.endSession(TldhEngine.TOAST_CANCELLED)
             flow is TldhUiState.NeedsModel -> confirmDiscard = true
+            flow is TldhUiState.ChooseRecognition -> engine.closeChoice()
             else -> engine.endSession(null)
         }
     }
@@ -252,6 +255,14 @@ fun TldhApp(
                     onUseInstalled = { spec -> engine.useInstalledModel(spec) },
                     onClose = { confirmDiscard = true }
                 )
+                is TldhUiState.ChooseRecognition -> SetupScreen(
+                    models = models,
+                    reason = if (state.reload) SetupReason.DAMAGED else SetupReason.ANOTHER,
+                    triedWith = state.interrupted.triedWith,
+                    onDownload = { spec -> engine.downloadModel(spec) },
+                    onUseInstalled = { spec -> engine.useInstalledModel(spec) },
+                    onClose = { engine.closeChoice() }
+                )
                 is TldhUiState.Processing -> ProcessingScreen(
                     info = state.info,
                     background = background,
@@ -281,7 +292,9 @@ fun TldhApp(
                 is TldhUiState.Interrupted -> InterruptedScreen(
                     title = state.title,
                     problem = state.problem,
-                    onRetry = { engine.retryInterrupted() },
+                    reloadSize = state.triedWith?.takeIf { state.damaged }?.downloadLabel,
+                    onRetry = { if (state.damaged) engine.reloadRecognition() else engine.retryInterrupted() },
+                    onChooseOther = { engine.chooseOtherRecognition() }.takeIf { state.triedWith != null && models.offered.any { it != state.triedWith } },
                     onDiscard = { engine.discardInterrupted() }
                 )
             }

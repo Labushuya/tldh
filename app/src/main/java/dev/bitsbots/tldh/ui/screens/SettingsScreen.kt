@@ -38,7 +38,6 @@ import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.WhisperDecoding
 import dev.bitsbots.tldh.transcription.downloadLabel
 import dev.bitsbots.tldh.transcription.megabytes
-import dev.bitsbots.tldh.transcription.storageBytes
 import dev.bitsbots.tldh.transcription.storageLabel
 import dev.bitsbots.tldh.ui.BackgroundCheck
 import dev.bitsbots.tldh.ui.BackgroundChecks
@@ -112,8 +111,9 @@ fun SettingsScreen(
             text = if (unused.isEmpty()) {
                 "Für die nächste Sprachnachricht lädt tl;dh das Modell dann neu herunter."
             } else {
-                "${unused.joinToString(" und ") { "„${it.qualityLabel}“" }} ${if (unused.size == 1) "wird" else "werden"} gelöscht, " +
-                    "das macht ${megabytes(unused.sumOf { it.storageBytes })} frei. „${models.active?.qualityLabel}“ bleibt."
+                "${unused.joinToString(" und ") { "„${it.qualityLabel}“" + if (it in models.unfinished) " (nicht vollständig geladen)" else "" }} " +
+                    "${if (unused.size == 1) "wird" else "werden"} gelöscht, das macht ${megabytes(unused.sumOf { models.bytesOf(it) })} frei." +
+                    models.active?.let { " „${it.qualityLabel}“ bleibt." }.orEmpty()
             },
             confirm = "Löschen",
             dismiss = "Abbrechen",
@@ -154,6 +154,7 @@ private fun RecognitionSection(
                         when {
                             spec == models.active -> "Aktiv · ${spec.storageLabel}" to true
                             spec in models.installed -> "Geladen · ${spec.storageLabel}" to false
+                            spec in models.unfinished -> "Nicht vollständig geladen · ${megabytes(models.bytesOf(spec))} belegt" to false
                             else -> "Nicht geladen · ${spec.downloadLabel} Download" to false
                         }
                     }
@@ -176,7 +177,7 @@ private fun RecognitionSection(
                             style = TldhType.Row.tabular()
                         )
                     }
-                    if (models.installed.isNotEmpty()) {
+                    if (models.storageBytes > 0L) {
                         GhostButton(
                             text = if (models.unused.isEmpty()) "Modell löschen" else "Ungenutzte löschen",
                             onClick = onDeleteRequest,
