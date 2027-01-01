@@ -62,7 +62,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
-/** What the background service shows while work is running. */
+/**
+ * What the background service shows while work is running. Some phones put title and text on one line
+ * and cut the text off, so the title is short and carries the progress.
+ */
 data class WorkStatus(
     val title: String,
     val text: String,
@@ -680,23 +683,23 @@ class TldhEngine private constructor(private val context: Context) {
         if (flow is TldhUiState.Processing) {
             val info = flow.info
             return when (info.stage) {
-                ProcessingStage.Prepare -> WorkStatus("Sprachnachricht wird zusammengefasst", "Audio wird vorbereitet", null, true)
+                ProcessingStage.Prepare -> WorkStatus("Sprachnachricht", "Wird vorbereitet", null, true)
                 ProcessingStage.Transcribe -> WorkStatus(
-                    "Sprachnachricht wird zusammengefasst",
-                    "Transkribieren · ${info.progress} %" + (info.remainingSeconds?.let { " · ${UiText.remainingText(it).removeSuffix(".")}" } ?: ""),
+                    "${info.progress} % transkribiert",
+                    UiText.remainingShort(info.progress, info.remainingSeconds),
                     info.progress,
                     true
                 )
-                ProcessingStage.Summarize -> WorkStatus("Sprachnachricht wird zusammengefasst", "Gleich fertig", null, true)
+                ProcessingStage.Summarize -> WorkStatus("Sprachnachricht", "Gleich fertig", null, true)
             }
         }
         models.download?.let { download ->
             val percent = (download.progress * 100).toInt()
-            return WorkStatus("Erkennungsmodell wird geladen", "${download.spec.qualityLabel} · $percent % von ${download.spec.sizeLabel}", percent, false)
+            return WorkStatus("$percent % geladen", "Erkennungsmodell, ${download.spec.sizeLabel}", percent, false)
         }
         if (update is UpdateUiState.Downloading) {
             val percent = (update.progress * 100).toInt()
-            return WorkStatus("Update wird geladen", "Version ${update.update.version} · $percent %", percent, false)
+            return WorkStatus("$percent % geladen", "Update auf ${update.update.version}", percent, false)
         }
         return null
     }

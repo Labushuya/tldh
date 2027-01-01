@@ -63,6 +63,14 @@ object UiText {
         else -> "Noch etwa ${(seconds + 30) / 60} Minuten."
     }
 
+    /** Remaining time for the notification, short enough to stay next to the title on a narrow display. */
+    fun remainingShort(progress: Int, seconds: Int?): String = when {
+        progress >= 100 || (seconds != null && seconds <= 5) -> "Gleich fertig"
+        seconds == null -> "Restzeit wird geschätzt"
+        seconds < 60 -> "Noch etwa ${roundTo5(seconds)} s"
+        else -> "Noch etwa ${(seconds + 30) / 60} min"
+    }
+
     private fun roundTo5(seconds: Int): Int = maxOf(5, ((seconds + 2) / 5) * 5)
 
     /** The tail of the live transcript, so the newest words stay visible. */
