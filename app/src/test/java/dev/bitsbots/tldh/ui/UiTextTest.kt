@@ -43,13 +43,13 @@ class UiTextTest {
     }
 
     @Test
-    fun remainingTimeInTheNotificationIsShort() {
-        assertEquals("Restzeit wird geschätzt", UiText.remainingShort(progress = 0, seconds = null))
-        assertEquals("Noch etwa 3 min", UiText.remainingShort(progress = 20, seconds = 170))
-        assertEquals("Noch etwa 1 min", UiText.remainingShort(progress = 50, seconds = 60))
-        assertEquals("Noch etwa 20 s", UiText.remainingShort(progress = 69, seconds = 19))
-        assertEquals("Gleich fertig", UiText.remainingShort(progress = 94, seconds = 3))
-        assertEquals("Gleich fertig", UiText.remainingShort(progress = 100, seconds = null))
+    fun notificationTitleHasThePercentageFirstAndThenTheRemainingTime() {
+        assertEquals("0 % transkribiert", UiText.progressTitle(progress = 0, seconds = null))
+        assertEquals("20 % · noch etwa 3 min", UiText.progressTitle(progress = 20, seconds = 170))
+        assertEquals("50 % · noch etwa 1 min", UiText.progressTitle(progress = 50, seconds = 60))
+        assertEquals("69 % · noch etwa 20 s", UiText.progressTitle(progress = 69, seconds = 19))
+        assertEquals("94 % · gleich fertig", UiText.progressTitle(progress = 94, seconds = 3))
+        assertEquals("100 % · gleich fertig", UiText.progressTitle(progress = 100, seconds = null))
     }
 
     @Test

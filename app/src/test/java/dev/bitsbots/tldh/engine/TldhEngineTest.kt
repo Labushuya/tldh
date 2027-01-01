@@ -368,15 +368,15 @@ class TldhEngineTest : EngineTestBase() {
         await("progress and live text") { (state as? TldhUiState.Processing)?.info?.let { it.progress == 50 && it.liveText.isNotEmpty() } == true }
 
         val status = engine.currentWork()!!
-        assertEquals("50 % transkribiert", status.title)
-        assertTrue(status.text, status.text == "Restzeit wird geschätzt" || status.text.startsWith("Noch etwa ") || status.text == "Gleich fertig")
+        assertTrue(status.title, status.title.startsWith("50 % "))
+        assertEquals("Sprachnachricht", status.text)
 
         val shown = WorkNotifications.work(app, status)
         assertEquals(status.title, shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         assertEquals(status.text, shown.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         assertEquals(50, shown.extras.getInt(Notification.EXTRA_PROGRESS))
         assertFalse(shown.extras.toString(), shown.extras.toString().contains("Hallo"))
-        assertTrue(shown.extras.toString().contains("transkribiert"))
+        assertTrue(shown.extras.toString().contains(status.title))
     }
 
     // --- First use without a model ---

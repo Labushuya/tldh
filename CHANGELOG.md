@@ -21,7 +21,7 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 - Voice-note data is deleted in one place only, with a guard that refuses paths outside the app's job folders, `..` and symbolic links. The original audio is never modified or deleted.
 - Voice notes older than 24 hours are removed on the next start and when returning to the app, with a short message; a running transcription is finished first. `tldh-session-*` folders from earlier versions are removed on start.
 - Whisper's temporary WAV file and its process are cleaned up also when starting the process fails.
-- The progress notification leads with the percentage ("45 % transkribiert") and shows the remaining time next to it ("Noch etwa 2 min"). Before, phones that put title and text on one line cut both off. Downloads read the same way.
+- The progress notification has percentage and remaining time in its title ("45 % · noch etwa 2 min"), so both are visible while it is collapsed. Before, they were in the text, which Android cut off or left out. Downloads start with the percentage too ("45 % geladen").
 - The privacy note on the start screen is shorter and says the same.
 
 ### Fixed

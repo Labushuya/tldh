@@ -63,8 +63,8 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * What the background service shows while work is running. Some phones put title and text on one line
- * and cut the text off, so the title is short and carries the progress.
+ * What the background service shows while work is running. The title carries the progress: in the
+ * collapsed notification Android 10 cuts the text off next to a long title, Android 14 leaves it out.
  */
 data class WorkStatus(
     val title: String,
@@ -683,14 +683,14 @@ class TldhEngine private constructor(private val context: Context) {
         if (flow is TldhUiState.Processing) {
             val info = flow.info
             return when (info.stage) {
-                ProcessingStage.Prepare -> WorkStatus("Sprachnachricht", "Wird vorbereitet", null, true)
+                ProcessingStage.Prepare -> WorkStatus("Wird vorbereitet", "Sprachnachricht", null, true)
                 ProcessingStage.Transcribe -> WorkStatus(
-                    "${info.progress} % transkribiert",
-                    UiText.remainingShort(info.progress, info.remainingSeconds),
+                    UiText.progressTitle(info.progress, info.remainingSeconds),
+                    "Sprachnachricht",
                     info.progress,
                     true
                 )
-                ProcessingStage.Summarize -> WorkStatus("Sprachnachricht", "Gleich fertig", null, true)
+                ProcessingStage.Summarize -> WorkStatus("Gleich fertig", "Sprachnachricht", null, true)
             }
         }
         models.download?.let { download ->
