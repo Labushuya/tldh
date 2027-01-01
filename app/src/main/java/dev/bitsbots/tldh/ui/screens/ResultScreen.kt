@@ -573,7 +573,8 @@ private fun TranscriptSection(
             marks = marks,
             style = TldhType.Transcript,
             maxLines = if (showAll || words.isNotEmpty()) Int.MAX_VALUE else 4,
-            modifier = sizeModifier,
+            // animateContentSize clips; the underline of the last line needs a little room below the text.
+            modifier = sizeModifier.padding(bottom = 2.dp),
             onMarkTap = if (canPlay) { mark -> words.getOrNull(mark.tag)?.let { onWordTap(mark.tag, it) } } else null
         )
         val hasUncertain = remember(words) { words.any { it.confidence != ConfidenceLevel.SICHER } }
