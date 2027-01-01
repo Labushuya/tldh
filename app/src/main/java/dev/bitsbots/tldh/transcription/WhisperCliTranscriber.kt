@@ -1,6 +1,7 @@
 package dev.bitsbots.tldh.transcription
 
 import android.content.Context
+import dev.bitsbots.tldh.job.JobFileGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -39,6 +40,9 @@ data class WhisperRunResult(
  * Runs whisper-cli as a child process per audio. A native crash or hang only ends this run, and
  * cancelling the coroutine destroys the process. The full JSON output carries per-token
  * probabilities and timestamps; a plain-text output is written alongside as a fallback.
+ *
+ * Everything written into [workDir] (the WAV input, whisper's outputs) is removed in the finally
+ * block, also when the WAV could not be written or the process could not be started.
  */
 class WhisperCliTranscriber(private val runtime: WhisperRuntime) {
     suspend fun transcribe(
@@ -53,56 +57,59 @@ class WhisperCliTranscriber(private val runtime: WhisperRuntime) {
         onProgress: (Int) -> Unit
     ): WhisperRunResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
-        val wav = WavWriter.writePcm16Mono(pcmFile, File(workDir, "tldh-whisper-input.wav"), sampleRate)
+        val wav = File(workDir, "tldh-whisper-input.wav")
         val outputBase = File(workDir, "tldh-whisper-output")
-        val command = listOf(
-            runtime.executable.absolutePath,
-            "-m", model.absolutePath,
-            "-f", wav.absolutePath,
-            "-l", "de",
-            "-t", threads.toString(),
-            "-bs", WhisperDecoding.BEAM_SIZE.toString(),
-            "-bo", WhisperDecoding.BEST_OF.toString(),
-            "-ojf",
-            "-otxt",
-            "-of", outputBase.absolutePath,
-            "-pp"
-        )
-        val process = ProcessBuilder(command)
-            .directory(workDir)
-            .start()
-        runCatching { onStarted(process) }
-        // whisper-cli prints each finished segment to stdout (flushed), so the UI can show the
-        // first recognized sentences while the rest is still being transcribed.
-        val stdoutReader = thread(name = "whisper-cli-stdout", isDaemon = true) {
-            runCatching {
-                process.inputStream.bufferedReader().forEachLine { line ->
-                    WhisperStdout.segmentText(line)?.let(onSegment)
-                }
-            }
-        }
-        val stderrTail = ArrayDeque<String>()
-        val progressPattern = Regex("""progress\s*=\s*(\d+)%""")
-        val stderrReader = thread(name = "whisper-cli-stderr", isDaemon = true) {
-            runCatching {
-                process.errorStream.bufferedReader().forEachLine { line ->
-                    progressPattern.find(line)?.let { onProgress(it.groupValues[1].toInt().coerceIn(0, 100)) }
-                    synchronized(stderrTail) {
-                        stderrTail.addLast(line)
-                        if (stderrTail.size > 20) stderrTail.removeFirst()
+        var process: Process? = null
+        try {
+            WavWriter.writePcm16Mono(pcmFile, wav, sampleRate)
+            val command = listOf(
+                runtime.executable.absolutePath,
+                "-m", model.absolutePath,
+                "-f", wav.absolutePath,
+                "-l", "de",
+                "-t", threads.toString(),
+                "-bs", WhisperDecoding.BEAM_SIZE.toString(),
+                "-bo", WhisperDecoding.BEST_OF.toString(),
+                "-ojf",
+                "-otxt",
+                "-of", outputBase.absolutePath,
+                "-pp"
+            )
+            val proc = ProcessBuilder(command)
+                .directory(workDir)
+                .start()
+            process = proc
+            runCatching { onStarted(proc) }
+            // whisper-cli prints each finished segment to stdout (flushed), so the UI can show the
+            // first recognized sentences while the rest is still being transcribed.
+            val stdoutReader = thread(name = "whisper-cli-stdout", isDaemon = true) {
+                runCatching {
+                    proc.inputStream.bufferedReader().forEachLine { line ->
+                        WhisperStdout.segmentText(line)?.let(onSegment)
                     }
                 }
             }
-        }
-        try {
+            val stderrTail = ArrayDeque<String>()
+            val progressPattern = Regex("""progress\s*=\s*(\d+)%""")
+            val stderrReader = thread(name = "whisper-cli-stderr", isDaemon = true) {
+                runCatching {
+                    proc.errorStream.bufferedReader().forEachLine { line ->
+                        progressPattern.find(line)?.let { onProgress(it.groupValues[1].toInt().coerceIn(0, 100)) }
+                        synchronized(stderrTail) {
+                            stderrTail.addLast(line)
+                            if (stderrTail.size > 20) stderrTail.removeFirst()
+                        }
+                    }
+                }
+            }
             val timeoutMs = maxOf(10L * 60_000L, (audioDurationMs ?: 0L) * 10L)
-            val finished = runInterruptible { process.waitFor(timeoutMs, TimeUnit.MILLISECONDS) }
+            val finished = runInterruptible { proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS) }
             if (!finished) {
                 throw IllegalStateException("Transkription nach ${timeoutMs / 60_000} min abgebrochen (Zeitlimit).")
             }
             stderrReader.join(2_000)
             stdoutReader.join(2_000)
-            val exitCode = process.exitValue()
+            val exitCode = proc.exitValue()
             if (exitCode != 0) {
                 val tail = synchronized(stderrTail) { stderrTail.takeLast(4).joinToString(" | ") }
                 throw IllegalStateException("whisper.cpp beendet mit Code $exitCode${if (tail.isNotBlank()) ": $tail" else ""}")
@@ -121,8 +128,9 @@ class WhisperCliTranscriber(private val runtime: WhisperRuntime) {
                 elapsedMs = System.currentTimeMillis() - started
             )
         } finally {
-            if (process.isAlive) process.destroyForcibly()
-            listOf(wav, File("${outputBase.absolutePath}.json"), File("${outputBase.absolutePath}.txt")).forEach { it.delete() }
+            process?.let { if (it.isAlive) it.destroyForcibly() }
+            listOf(wav, File("${outputBase.absolutePath}.json"), File("${outputBase.absolutePath}.txt"))
+                .forEach { JobFileGuard.delete(workDir, it) }
         }
     }
 }

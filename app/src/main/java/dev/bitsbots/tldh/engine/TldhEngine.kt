@@ -8,7 +8,12 @@ import dev.bitsbots.tldh.BuildConfig
 import dev.bitsbots.tldh.audio.AudioIngestException
 import dev.bitsbots.tldh.audio.AudioIngestor
 import dev.bitsbots.tldh.audio.WaveformSampler
-import dev.bitsbots.tldh.session.SessionManager
+import dev.bitsbots.tldh.job.DiscardReason
+import dev.bitsbots.tldh.job.JobRecord
+import dev.bitsbots.tldh.job.JobMeta
+import dev.bitsbots.tldh.job.JobStatus
+import dev.bitsbots.tldh.job.JobStore
+import dev.bitsbots.tldh.job.RecoveryAction
 import dev.bitsbots.tldh.summarization.RuleBasedSummaryEngine
 import dev.bitsbots.tldh.transcription.DeviceProfiler
 import dev.bitsbots.tldh.transcription.PcmAudioPreparer
@@ -67,10 +72,14 @@ data class WorkStatus(
  * app update download. One instance per process, so rotating the phone, switching apps or turning
  * the display off never restarts or loses a running voice note. While work runs, [TldhWorkService]
  * keeps the process in the foreground with a progress notification and a partial wake lock.
+ *
+ * A voice note is a job (see [JobStore]) in app-private storage. It survives a crash or a process
+ * kill: on the next start it is restored, finished results come back at once, and an interrupted
+ * transcription runs again. It ends only when the user closes or discards it, or shares a new one.
  */
 class TldhEngine private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val sessionManager = SessionManager(filesDir = context.filesDir, cacheDir = context.cacheDir)
+    private val jobStore = JobStore(File(context.noBackupFilesDir, JOBS_DIR))
     private val modelStore = WhisperModelStore(context)
     private val deviceProfile = DeviceProfiler.read(context)
     private val runtime = WhisperRuntimeLocator.locate(context, deviceProfile.cpu)
@@ -112,10 +121,11 @@ class TldhEngine private constructor(private val context: Context) {
     private var downloadJob: Job? = null
     private var runCounter = 0
 
-    init {
-        // A previous process may have been killed mid-session; its audio must not survive.
-        sessionManager.wipeOrphanedSessions()
-    }
+    /** The open voice note (running, finished, or waiting for the user). Used on the main thread only. */
+    private var activeRecord: JobRecord? = null
+
+    /** A job left by an earlier run is restored before anything else starts; new notes wait for it. */
+    private val restoreJob: Job = scope.launch { restoreOpenJob() }
 
     val work: Flow<WorkStatus?> = combine(
         _flow,
@@ -127,6 +137,18 @@ class TldhEngine private constructor(private val context: Context) {
 
     fun process(pending: PendingAudio) {
         _toast.value = null
+        scope.launch {
+            restoreJob.join()
+            startVoiceNote(pending)
+        }
+    }
+
+    private fun startVoiceNote(pending: PendingAudio) {
+        // A new voice note ends the open one, whatever state it is in. The old run is stopped first,
+        // so its late failure cannot end the new job.
+        processingJob?.cancel()
+        processingJob = null
+        endActiveJob()
         if (runtime == null) {
             _flow.value = TldhUiState.Error(
                 "Auf diesem Handy nicht möglich",
@@ -139,48 +161,55 @@ class TldhEngine private constructor(private val context: Context) {
             _flow.value = TldhUiState.NeedsModel(pending)
             return
         }
-        processingJob?.cancel()
-        runCounter += 1
-        val token = runCounter
+        val token = nextToken()
         val title = UiText.title(pending.origin)
         _flow.value = TldhUiState.Processing(ProcessingInfo(token = token, title = title, subtitle = UiText.sourceLabel(pending.origin, null)))
         startWorkService()
-        processingJob = scope.launch {
-            val outcome = try {
-                runPipeline(pending, model, token, title)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: AudioIngestException) {
-                sessionManager.wipeCurrentSession()
-                TldhUiState.Error("Diese Datei geht leider nicht", error.message ?: "Die Datei konnte nicht gelesen werden.")
-            } catch (error: Throwable) {
-                sessionManager.wipeCurrentSession()
-                TldhUiState.Error("Das hat nicht geklappt", error.message ?: "Die Audiodatei konnte nicht verarbeitet werden.")
-            }
-            val current = _flow.value
-            if (current is TldhUiState.Processing && current.info.token == token) {
-                _flow.value = outcome
-                if (!uiVisible) WorkNotifications.notifyFinished(context, success = outcome is TldhUiState.Result)
-            }
-        }
+        launchRun(token) { runNewJob(pending, model, token) }
     }
 
-    private suspend fun runPipeline(pending: PendingAudio, model: WhisperModelSpec, token: Int, title: String): TldhUiState.Result {
-        val whisper = requireNotNull(runtime)
-        // One voice note per session: the previous one's audio and transcript go first.
-        sessionManager.wipeCurrentSession()
-        val workDir = File(context.cacheDir, sessionManager.newSessionId())
+    /** Decodes the shared audio into a new job, then transcribes it. */
+    private suspend fun runNewJob(pending: PendingAudio, model: WhisperModelSpec, token: Int): TldhUiState.Result {
         val prepareStarted = SystemClock.elapsedRealtime()
+        val title = UiText.title(pending.origin)
+        var record = withContext(Dispatchers.IO) {
+            jobStore.create(pending.origin.name, title, UiText.sourceLabel(pending.origin, null))
+        }
+        activeRecord = record
         val metadata = withContext(Dispatchers.IO) { AudioIngestor(context).inspect(pending.audio) }
         val subtitle = UiText.subtitle(pending.origin, metadata.displayName, metadata.durationMs)
         updateProcessing(token) { it.copy(subtitle = subtitle, durationMs = metadata.durationMs) }
 
-        val prepared = PcmAudioPreparer(context, workDir).prepare(pending.audio.uri, metadata.durationMs)
+        val prepared = PcmAudioPreparer(context, jobStore.dirOf(record.id)).prepare(pending.audio.uri, metadata.durationMs)
+        // Only now is the working copy complete; READY is what lets a restart reuse it.
+        record = record.copy(
+            status = JobStatus.READY,
+            subtitle = subtitle,
+            meta = JobMeta.of(metadata),
+            sampleRate = prepared.sampleRate,
+            pcmBytes = prepared.file.length()
+        )
+        withContext(Dispatchers.IO) { jobStore.write(record) }
+        activeRecord = record
+        return runTranscription(record, model, token, prepareMs = SystemClock.elapsedRealtime() - prepareStarted)
+    }
+
+    /** Transcribes the job's working copy and builds the result. Used for new and restored jobs. */
+    private suspend fun runTranscription(start: JobRecord, model: WhisperModelSpec, token: Int, prepareMs: Long?): TldhUiState.Result {
+        val whisper = requireNotNull(runtime)
+        val meta = requireNotNull(start.meta)
+        val metadata = meta.toAudioMetadata()
+        val workDir = jobStore.dirOf(start.id)
+        val pcm = jobStore.pcmFileOf(start.id)
         val levels = withContext(Dispatchers.IO) {
-            runCatching { WaveformSampler.levels(prepared.file, WAVEFORM_BARS) }.getOrDefault(emptyList())
+            runCatching { WaveformSampler.levels(pcm, WAVEFORM_BARS) }.getOrDefault(emptyList())
         }
-        val prepareMs = SystemClock.elapsedRealtime() - prepareStarted
         updateProcessing(token) { it.copy(stage = ProcessingStage.Transcribe, prepareMs = prepareMs, levels = levels, progress = 0) }
+
+        // Counted before whisper starts: if the app dies during this run, the next start knows.
+        var record = start.copy(status = JobStatus.TRANSCRIBING, attempts = start.attempts + 1)
+        withContext(Dispatchers.IO) { jobStore.write(record) }
+        activeRecord = record
 
         val threadChoice = _threadChoice.value
         val threads = WhisperDecoding.resolveThreads(threadChoice, autoThreads)
@@ -198,8 +227,8 @@ class TldhEngine private constructor(private val context: Context) {
             }
             try {
                 WhisperCliTranscriber(whisper).transcribe(
-                    pcmFile = prepared.file,
-                    sampleRate = prepared.sampleRate,
+                    pcmFile = pcm,
+                    sampleRate = record.sampleRate,
                     model = modelStore.modelFile(model),
                     workDir = workDir,
                     audioDurationMs = metadata.durationMs,
@@ -220,62 +249,176 @@ class TldhEngine private constructor(private val context: Context) {
         }
         val performance = withContext(Dispatchers.IO) {
             probe.sample(100)
-            val pcmDurationMs = prepared.file.length() / 2 * 1000 / prepared.sampleRate
+            val pcmDurationMs = pcm.length() / 2 * 1000 / record.sampleRate
             val samples = probe.samples()
             RunDiagnostics.describe(RunDiagnostics.summarize(samples, pcmDurationMs), probe.clusters, RunDiagnostics.gapMs(samples))
         }
         updateProcessing(token) { it.copy(stage = ProcessingStage.Summarize, progress = 100) }
         val summarizeStarted = SystemClock.elapsedRealtime()
 
-        val outcome = TranscriptionOutcome(
-            status = if (run.transcript.isBlank()) TranscriptionStatus.FAILED else TranscriptionStatus.COMPLETED,
+        val modelName = "${model.displayName} (${model.qualityLabel}) · ${whisper.variant} · $threads Threads " +
+            (if (threadChoice == WhisperDecoding.AUTO || threads != threadChoice) "(automatisch)" else "(manuell)") + " · greedy"
+        val resultSubtitle = listOfNotNull(start.subtitle, UiText.transcribedIn(run.elapsedMs)).joinToString(" · ")
+        record = record.copy(
+            status = JobStatus.DONE,
+            subtitle = resultSubtitle,
             transcript = run.transcript.takeIf { it.isNotBlank() },
-            message = if (run.transcript.isBlank()) "Whisper hat in dieser Audio keine Sprache erkannt." else "Lokal transkribiert.",
-            elapsedMs = run.elapsedMs,
-            modelName = "${model.displayName} (${model.qualityLabel}) · ${whisper.variant} · $threads Threads " +
-                (if (threadChoice == WhisperDecoding.AUTO || threads != threadChoice) "(automatisch)" else "(manuell)") + " · greedy",
             words = run.words,
-            pcmFile = prepared.file,
-            sampleRate = prepared.sampleRate,
-            performance = performance
+            performance = performance,
+            modelName = modelName,
+            elapsedMs = run.elapsedMs
         )
-        val source = when (pending.origin) {
-            AudioOrigin.SHARE -> "Teilen (ACTION_SEND)"
-            AudioOrigin.FILE -> "Audiodatei öffnen (ACTION_OPEN_DOCUMENT)"
-        }
-        val summary = withContext(Dispatchers.Default) { RuleBasedSummaryEngine().summarize(metadata, outcome, source) }
+        withContext(Dispatchers.IO) { jobStore.write(record) }
+        activeRecord = record
+
+        val outcome = outcomeOf(record, pcm)
+        val summary = withContext(Dispatchers.Default) { RuleBasedSummaryEngine().summarize(metadata, outcome, summarySource(record)) }
         // Let the waveform finish contracting into the mark when someone is watching.
         val remaining = FINISH_ANIMATION_MS - (SystemClock.elapsedRealtime() - summarizeStarted)
         if (uiVisible && remaining > 0) delay(remaining)
-        return TldhUiState.Result(
-            summary = summary,
-            transcription = outcome,
-            title = title,
-            subtitle = listOfNotNull(subtitle, UiText.transcribedIn(run.elapsedMs)).joinToString(" · ")
+        return TldhUiState.Result(summary = summary, transcription = outcome, title = record.title, subtitle = resultSubtitle)
+    }
+
+    /** The transcription result as it was stored; a restored result is built exactly like a fresh one. */
+    private fun outcomeOf(record: JobRecord, pcm: File): TranscriptionOutcome {
+        val blank = record.transcript.isNullOrBlank()
+        return TranscriptionOutcome(
+            status = if (blank) TranscriptionStatus.FAILED else TranscriptionStatus.COMPLETED,
+            transcript = record.transcript?.takeIf { it.isNotBlank() },
+            message = if (blank) "Whisper hat in dieser Audio keine Sprache erkannt." else "Lokal transkribiert.",
+            elapsedMs = record.elapsedMs,
+            modelName = record.modelName,
+            words = record.words,
+            pcmFile = pcm,
+            sampleRate = record.sampleRate,
+            performance = record.performance
         )
     }
 
-    /** Thread-safe: whisper reports progress and segments from its reader threads. */
-    private fun updateProcessing(token: Int, change: (ProcessingInfo) -> ProcessingInfo) {
-        _flow.update { current ->
-            if (current is TldhUiState.Processing && current.info.token == token) TldhUiState.Processing(change(current.info)) else current
+    private fun summarySource(record: JobRecord): String = when (record.origin) {
+        AudioOrigin.FILE.name -> "Audiodatei öffnen (ACTION_OPEN_DOCUMENT)"
+        else -> "Teilen (ACTION_SEND)"
+    }
+
+    /** Runs [work] as the processing step; a failure ends the job and shows the error. */
+    private fun launchRun(token: Int, work: suspend () -> TldhUiState.Result) {
+        processingJob = scope.launch {
+            val outcome = try {
+                work()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: AudioIngestException) {
+                // A run that was cancelled in the meantime must not end whatever is open now.
+                if (isActive) endActiveJob()
+                TldhUiState.Error("Diese Datei geht leider nicht", error.message ?: "Die Datei konnte nicht gelesen werden.")
+            } catch (error: Throwable) {
+                if (isActive) endActiveJob()
+                TldhUiState.Error("Das hat nicht geklappt", error.message ?: "Die Audiodatei konnte nicht verarbeitet werden.")
+            }
+            val current = _flow.value
+            if (current is TldhUiState.Processing && current.info.token == token) {
+                _flow.value = outcome
+                if (!uiVisible) WorkNotifications.notifyFinished(context, success = outcome is TldhUiState.Result)
+            }
         }
+    }
+
+    /** Transcribes a restored job again, from its working copy. */
+    private fun resumeJob(record: JobRecord) {
+        if (runtime == null) {
+            activeRecord = record
+            _flow.value = TldhUiState.Error(
+                "Auf diesem Handy nicht möglich",
+                "tl;dh enthält die Spracherkennung nur für 64-Bit-ARM-Handys (arm64-v8a)."
+            )
+            return
+        }
+        activeRecord = record
+        val model = _models.value.active
+        if (model == null) {
+            _flow.value = TldhUiState.NeedsModel(pending = null)
+            return
+        }
+        processingJob?.cancel()
+        val token = nextToken()
+        _flow.value = TldhUiState.Processing(ProcessingInfo(token = token, title = record.title, subtitle = record.subtitle))
+        startWorkService()
+        launchRun(token) { runTranscription(record, model, token, prepareMs = null) }
     }
 
     /** Ends the current voice note: stops work, deletes audio and transcript, back to start. */
     fun endSession(message: String?) {
         processingJob?.cancel()
         processingJob = null
-        sessionManager.wipeCurrentSession()
+        endActiveJob()
         _flow.value = TldhUiState.Idle
         _toast.value = message
     }
 
-    /** The activity is finishing for good: a shown result is private and goes; running work continues. */
-    fun onUiFinished() {
-        when (_flow.value) {
-            is TldhUiState.Result, is TldhUiState.Error -> endSession(null)
-            else -> Unit
+    /**
+     * The open job is over. Its folder leaves the job list with one rename; the files are removed
+     * right after, off the main thread. A failed rename falls back to deleting the folder directly.
+     */
+    private fun endActiveJob() {
+        val record = activeRecord ?: return
+        activeRecord = null
+        if (!jobStore.retire(record.id)) {
+            scope.launch(Dispatchers.IO) { jobStore.discard(record.id) }
+        }
+        scope.launch(Dispatchers.IO) { jobStore.purgeRetired() }
+    }
+
+    /**
+     * Start-up: restores the job left by an earlier run. A finished result is shown at once, an
+     * interrupted transcription runs again, and after two interrupted runs the user is asked.
+     */
+    private suspend fun restoreOpenJob() {
+        val recovered = runCatching {
+            withContext(Dispatchers.IO) {
+                jobStore.wipeLegacySessions(listOf(context.cacheDir, context.filesDir))
+                jobStore.recover(System.currentTimeMillis())
+            }
+        }.getOrNull() ?: return
+        val record = recovered.record
+        when (val action = recovered.action) {
+            is RecoveryAction.Discard -> if (action.reason == DiscardReason.INCOMPLETE) _toast.value = TOAST_INCOMPLETE
+            RecoveryAction.ShowResult -> {
+                activeRecord = record
+                val result = withContext(Dispatchers.Default) { resultFrom(record) }
+                if (activeRecord?.id == record.id && _flow.value is TldhUiState.Idle) _flow.value = result
+            }
+            RecoveryAction.Resume -> {
+                resumeJob(record)
+            }
+            RecoveryAction.AskAfterCrashes -> {
+                activeRecord = record
+                _flow.value = TldhUiState.Interrupted(jobId = record.id, title = record.title)
+            }
+        }
+    }
+
+    private fun resultFrom(record: JobRecord): TldhUiState.Result {
+        val metadata = requireNotNull(record.meta).toAudioMetadata()
+        val outcome = outcomeOf(record, jobStore.pcmFileOf(record.id))
+        val summary = RuleBasedSummaryEngine().summarize(metadata, outcome, summarySource(record))
+        return TldhUiState.Result(summary = summary, transcription = outcome, title = record.title, subtitle = record.subtitle)
+    }
+
+    /** The user chose to run an interrupted job again. */
+    fun retryInterrupted() {
+        val record = activeRecord ?: return
+        if (_flow.value is TldhUiState.Interrupted) resumeJob(record)
+    }
+
+    /** The user discarded an interrupted job. */
+    fun discardInterrupted() {
+        endSession(TOAST_DISCARDED)
+    }
+
+    /** Thread-safe: whisper reports progress and segments from its reader threads. */
+    private fun updateProcessing(token: Int, change: (ProcessingInfo) -> ProcessingInfo) {
+        _flow.update { current ->
+            if (current is TldhUiState.Processing && current.info.token == token) TldhUiState.Processing(change(current.info)) else current
         }
     }
 
@@ -339,14 +482,19 @@ class TldhEngine private constructor(private val context: Context) {
         if (current is TldhUiState.NeedsModel) endSession(if (current.pending != null) TOAST_CANCELLED else null)
     }
 
-    /** After setup: continue with the waiting voice note, or report readiness on the start screen. */
+    /**
+     * After setup: continue with the waiting voice note, resume a restored job, or report readiness
+     * on the start screen.
+     */
     private fun continueAfterSetup() {
         val current = _flow.value
-        if (current is TldhUiState.NeedsModel) {
-            val pending = current.pending
-            if (pending != null) {
-                process(pending)
-            } else {
+        if (current !is TldhUiState.NeedsModel) return
+        val pending = current.pending
+        val record = activeRecord
+        when {
+            pending != null -> process(pending)
+            record != null && record.status != JobStatus.DONE -> resumeJob(record)
+            else -> {
                 _flow.value = TldhUiState.Idle
                 _toast.value = "Erkennung ist bereit."
             }
@@ -368,6 +516,11 @@ class TldhEngine private constructor(private val context: Context) {
         // require startForeground() to succeed, or Android kills the app. Called right after a user
         // action, while tl;dh is in the foreground, so starting the service is allowed.
         runCatching { context.startService(Intent(context, TldhWorkService::class.java)) }
+    }
+
+    private fun nextToken(): Int {
+        runCounter += 1
+        return runCounter
     }
 
     private fun workStatus(flow: TldhUiState, models: ModelUiState, update: UpdateUiState): WorkStatus? {
@@ -398,10 +551,13 @@ class TldhEngine private constructor(private val context: Context) {
     companion object {
         const val TOAST_SESSION_DELETED = "Session gelöscht. Audio und Transkript sind weg."
         const val TOAST_CANCELLED = "Abgebrochen. Nichts wurde gespeichert."
+        const val TOAST_DISCARDED = "Verworfen. Nichts wurde gespeichert."
+        const val TOAST_INCOMPLETE = "Die Sprachnachricht war noch nicht vollständig übernommen. Bitte noch einmal teilen."
         private const val WAVEFORM_BARS = 72
         private const val FINISH_ANIMATION_MS = 650L
         private const val PREFS = "tldh_settings"
         private const val KEY_THREADS = "whisper_threads"
+        private const val JOBS_DIR = "jobs"
 
         @Volatile
         private var instance: TldhEngine? = null

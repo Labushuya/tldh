@@ -29,19 +29,34 @@ The update check:
 
 There is no analytics, telemetry, account system or cloud audio processing.
 
-## Session data
+## Job data (one voice note)
 
-Session data (the copied audio, the decoded PCM used for snippet playback, whisper's output) lives in one `tldh-session-<uuid>` folder per voice note and is wiped:
+A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, transcript with word times and confidences, technical details, the user's corrections).
 
-- when the user closes the result (X, back, or "Session löschen"); the app then returns to the start screen and confirms the deletion
-- when a new voice note is shared or opened
-- when processing is cancelled or fails
-- at app start for orphaned sessions
-- when the app is closed normally
+- The original audio is only read. It is never copied in full to a shared location, never modified and never deleted by tl;dh. This holds for files from a messenger's media folder too; tl;dh has no permission to write there.
+- Nothing is sent anywhere. The job is processed on the device only.
+- A job ends, and its folder is deleted, when the user closes the result (X, back, or "Session löschen"), cancels or discards it, or shares or opens a new voice note. Closing the app, switching apps, rotating the phone, turning the display off or swiping the app away from the recents list does not end a job.
+- A job older than 24 hours is deleted on the next app start, whatever its state.
+- The job state is written atomically (temporary file, sync, rename), with a format version. A state that cannot be read or has an unknown version is deleted rather than shown.
 
-Audio picked with "Audiodatei öffnen" is read through the system file picker's temporary permission; tl;dh does not request storage permissions and keeps no reference to the file after the session.
+### After a crash or process kill
 
-Hard process kills can bypass Android lifecycle callbacks. Therefore orphan cleanup on next launch is mandatory.
+On the next start without a new voice note, the job is restored:
+
+- A finished result is shown again, with the transcript and technical details.
+- A transcription that was interrupted once runs again automatically from the working copy.
+- A transcription that was interrupted twice is not restarted automatically; the user chooses between retrying and discarding.
+- A working copy that was not complete is deleted, and the user is asked to share the voice note again.
+
+Audio picked with "Audiodatei öffnen" is read through the system file picker's temporary permission; tl;dh does not request storage permissions and keeps no reference to the file after the job ends.
+
+Folders named `tldh-session-*` from earlier versions are removed on start.
+
+Hard process kills can bypass Android lifecycle callbacks. Therefore the start-up cleanup is mandatory.
+
+### Deletion safeguard
+
+All deletion in the app goes through one function. It only deletes paths inside the app's own job folders, refuses `..` in paths and refuses any symbolic link on the way or as the target. Links inside a job folder are removed as links and never followed.
 
 ## Background work and notifications
 

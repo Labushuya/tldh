@@ -165,3 +165,46 @@ fun ErrorScreen(title: String, message: String, onOpenFile: () -> Unit, onClose:
         }
     }
 }
+
+/**
+ * Shown after a voice note's transcription was interrupted twice (app killed or crashed each time).
+ * Nothing restarts on its own: the user chooses between a retry and discarding the note.
+ */
+@Composable
+fun InterruptedScreen(title: String, onRetry: () -> Unit, onDiscard: () -> Unit) {
+    GlassScaffold(
+        topBar = {
+            ScreenTitleBar(icon = TldhIcons.Close, iconDescription = "Verwerfen", title = "tl;dh", subtitle = title, onIcon = onDiscard)
+        },
+        bottomBar = {
+            Column(
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PrimaryButton(text = "Erneut versuchen", onClick = onRetry)
+                OutlineButton(text = "Verwerfen", onClick = onDiscard, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier.padding(top = 28.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .background(TldhColors.Danger.copy(alpha = 0.14f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(TldhIcons.Warning, contentDescription = null, tint = TldhColors.Danger, modifier = Modifier.size(28.dp))
+            }
+            Text("Sprachnachricht unterbrochen", style = TldhType.Headline, modifier = Modifier.semantics { heading() })
+            Text(
+                "Die Erkennung wurde zweimal unterbrochen, bevor sie fertig war. " +
+                    "Soll tl;dh es noch einmal versuchen? Beim Verwerfen werden Audiokopie und Teiltranskript gelöscht, die Originaldatei bleibt unberührt.",
+                style = TldhType.Body,
+                color = TldhColors.TextMuted
+            )
+        }
+    }
+}

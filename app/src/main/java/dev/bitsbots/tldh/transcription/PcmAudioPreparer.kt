@@ -5,6 +5,8 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import dev.bitsbots.tldh.job.JobFileGuard
+import dev.bitsbots.tldh.job.JobStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -31,9 +33,9 @@ internal class PcmAudioPreparer(
     private val workDir: File
 ) {
     suspend fun prepare(uri: Uri, durationMs: Long?): PreparedPcmAudio = withContext(Dispatchers.IO) {
-        workDir.mkdirs()
-        val output = File(workDir, "tldh-transcription-16k-mono.pcm")
-        output.delete()
+        // The job folder is created by JobStore; the working copy is written only inside it.
+        val output = File(workDir, JobStore.PCM_NAME)
+        JobFileGuard.delete(workDir, output)
 
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
@@ -138,34 +140,41 @@ internal class PcmAudioPreparer(
 
     private fun writeResampled16kMono(samples: ShortArray, inputSampleRate: Int, output: File) {
         FileOutputStream(output).use { stream ->
-            if (samples.isEmpty()) return@use
-            if (inputSampleRate == TARGET_SAMPLE_RATE) {
-                val bytes = ByteArray(samples.size * 2)
-                var offset = 0
-                samples.forEach { sample ->
-                    bytes[offset++] = (sample.toInt() and 0xFF).toByte()
-                    bytes[offset++] = ((sample.toInt() shr 8) and 0xFF).toByte()
-                }
-                stream.write(bytes)
-                return@use
-            }
+            writeSamples(samples, inputSampleRate, stream)
+            // Synced before the job is marked READY: a READY job must have a complete working copy.
+            stream.flush()
+            stream.fd.sync()
+        }
+    }
 
-            val ratio = inputSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
-            val outputCount = max(1, floor(samples.size / ratio).toInt())
-            val bytes = ByteArray(outputCount * 2)
+    private fun writeSamples(samples: ShortArray, inputSampleRate: Int, stream: FileOutputStream) {
+        if (samples.isEmpty()) return
+        if (inputSampleRate == TARGET_SAMPLE_RATE) {
+            val bytes = ByteArray(samples.size * 2)
             var offset = 0
-            for (i in 0 until outputCount) {
-                val sourcePosition = i * ratio
-                val base = floor(sourcePosition).toInt().coerceIn(0, samples.lastIndex)
-                val next = min(base + 1, samples.lastIndex)
-                val fraction = sourcePosition - base
-                val interpolated = samples[base] * (1.0 - fraction) + samples[next] * fraction
-                val sample = interpolated.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                bytes[offset++] = (sample and 0xFF).toByte()
-                bytes[offset++] = ((sample shr 8) and 0xFF).toByte()
+            samples.forEach { sample ->
+                bytes[offset++] = (sample.toInt() and 0xFF).toByte()
+                bytes[offset++] = ((sample.toInt() shr 8) and 0xFF).toByte()
             }
             stream.write(bytes)
+            return
         }
+
+        val ratio = inputSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
+        val outputCount = max(1, floor(samples.size / ratio).toInt())
+        val bytes = ByteArray(outputCount * 2)
+        var offset = 0
+        for (i in 0 until outputCount) {
+            val sourcePosition = i * ratio
+            val base = floor(sourcePosition).toInt().coerceIn(0, samples.lastIndex)
+            val next = min(base + 1, samples.lastIndex)
+            val fraction = sourcePosition - base
+            val interpolated = samples[base] * (1.0 - fraction) + samples[next] * fraction
+            val sample = interpolated.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            bytes[offset++] = (sample and 0xFF).toByte()
+            bytes[offset++] = ((sample shr 8) and 0xFF).toByte()
+        }
+        stream.write(bytes)
     }
 
     private fun MediaFormat.optionalInt(key: String, fallback: Int): Int =

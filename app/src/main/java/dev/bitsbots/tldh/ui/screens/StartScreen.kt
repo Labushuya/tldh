@@ -160,6 +160,14 @@ fun StartScreen(
                     Text("Offline · nichts wird hochgeladen", style = TldhType.Small)
                 }
                 GroupDivider(inset = 0.dp)
+                Text(
+                    "Die Sprachnachricht wird nur auf diesem Gerät verarbeitet. Bis zum Abschluss liegt eine Arbeitskopie im privaten Speicher von tl;dh, " +
+                        "spätestens nach 24 Stunden wird sie beim nächsten Öffnen gelöscht. Die Originaldatei wird nie verändert oder gelöscht.",
+                    style = TldhType.Small,
+                    color = TldhColors.TextMuted,
+                    modifier = Modifier.padding(vertical = 10.dp)
+                )
+                GroupDivider(inset = 0.dp)
             }
         }
     }

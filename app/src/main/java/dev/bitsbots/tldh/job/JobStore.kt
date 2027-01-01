@@ -1,0 +1,132 @@
+package dev.bitsbots.tldh.job
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+
+/** One recovered job and what the app should do with it. */
+class Recovery(val record: JobRecord, val action: RecoveryAction)
+
+/**
+ * Jobs live in [root], one folder per voice note: a working copy of the audio (PCM) and state.json.
+ * Nothing here reads or writes the original audio; it is only decoded once, when the job starts.
+ *
+ * Blocking file access: call from Dispatchers.IO. [retire] is the one exception, a single rename
+ * that takes the job out of the list so it cannot come back after a crash.
+ */
+class JobStore(
+    private val root: File,
+    private val clock: () -> Long = { System.currentTimeMillis() }
+) {
+    fun dirOf(id: String): File = File(root, id)
+
+    fun pcmFileOf(id: String): File = File(dirOf(id), PCM_NAME)
+
+    fun create(origin: String, title: String, subtitle: String): JobRecord {
+        root.mkdirs()
+        val id = UUID.randomUUID().toString()
+        check(dirOf(id).mkdirs()) { "Auftragsordner konnte nicht angelegt werden." }
+        return JobRecord(id = id, status = JobStatus.PREPARING, createdAtMs = clock(), origin = origin, title = title, subtitle = subtitle)
+            .also { write(it) }
+    }
+
+    /**
+     * Atomic: written to a temporary file, synced, then renamed over state.json. Never creates the
+     * job folder, so a job that was already ended cannot be brought back by a late write.
+     */
+    fun write(record: JobRecord) {
+        val dir = dirOf(record.id)
+        if (!dir.isDirectory) throw IOException("Auftrag ist bereits beendet.")
+        val tmp = File(dir, STATE_TMP).toPath()
+        FileOutputStream(tmp.toFile()).use { out ->
+            out.write(JobCodec.encode(record).toByteArray(Charsets.UTF_8))
+            out.flush()
+            out.fd.sync()
+        }
+        val target = File(dir, STATE_NAME).toPath()
+        try {
+            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    /** Null for a missing, oversized, unreadable or unknown state. */
+    fun read(id: String): JobRecord? {
+        val file = File(dirOf(id), STATE_NAME)
+        if (!file.isFile || file.length() > MAX_STATE_BYTES) return null
+        val record = JobCodec.decode(file.readText(Charsets.UTF_8)) ?: return null
+        return record.takeIf { it.id == id }
+    }
+
+    /** True only if the working copy exists and has exactly the size recorded when it was completed. */
+    fun pcmComplete(record: JobRecord): Boolean {
+        val expected = record.pcmBytes ?: return false
+        val file = pcmFileOf(record.id)
+        return file.isFile && file.length() == expected
+    }
+
+    /**
+     * Ends a job in one rename, so it is gone from the job list even if the app dies right after.
+     * Returns false if the rename failed; the caller then deletes the folder with [discard].
+     */
+    fun retire(id: String): Boolean {
+        val dir = dirOf(id)
+        if (!dir.exists()) return true
+        return dir.renameTo(File(root, "$TRASH_PREFIX$id-${UUID.randomUUID()}"))
+    }
+
+    /** Deletes a job folder through the guard. Blocking. */
+    fun discard(id: String): Boolean = JobFileGuard.delete(root, dirOf(id))
+
+    /** Deletes everything [retire] has taken out of the list. Blocking. */
+    fun purgeRetired() {
+        root.listFiles().orEmpty()
+            .filter { it.name.startsWith(TRASH_PREFIX) }
+            .forEach { JobFileGuard.delete(root, it) }
+    }
+
+    /**
+     * Start-up: removes retired, unreadable and non-job entries, keeps only the newest job and
+     * decides what to do with it. Blocking.
+     */
+    fun recover(nowMs: Long): Recovery? {
+        purgeRetired()
+        val readable = mutableListOf<Pair<JobRecord, Boolean>>()
+        root.listFiles().orEmpty().forEach { entry ->
+            val record = if (entry.isDirectory) read(entry.name) else null
+            if (record == null) {
+                JobFileGuard.delete(root, entry)
+            } else {
+                readable += record to pcmComplete(record)
+            }
+        }
+        val (newest, newestComplete) = readable.maxByOrNull { it.first.createdAtMs } ?: return null
+        readable.filter { it.first.id != newest.id }.forEach { discard(it.first.id) }
+        val action = JobRecovery.decide(newest, newestComplete, nowMs)
+        if (action is RecoveryAction.Discard) discard(newest.id)
+        return Recovery(newest, action)
+    }
+
+    /** Removes folders from earlier app versions (tldh-session-*). Blocking. */
+    fun wipeLegacySessions(roots: List<File>) {
+        roots.forEach { legacyRoot ->
+            legacyRoot.listFiles().orEmpty()
+                .filter { it.isDirectory && it.name.startsWith(LEGACY_PREFIX) }
+                .forEach { JobFileGuard.delete(legacyRoot, it) }
+        }
+    }
+
+    companion object {
+        const val PCM_NAME = "tldh-transcription-16k-mono.pcm"
+        const val STATE_NAME = "state.json"
+        private const val STATE_TMP = "state.json.tmp"
+        private const val TRASH_PREFIX = ".trash-"
+        private const val LEGACY_PREFIX = "tldh-session-"
+        private const val MAX_STATE_BYTES = 2L * 1024L * 1024L
+    }
+}

@@ -35,6 +35,9 @@ sealed interface TldhUiState {
         val subtitle: String
     ) : TldhUiState
     data class Error(val title: String, val message: String) : TldhUiState
+
+    /** A voice note whose transcription was interrupted twice: the user decides whether to retry. */
+    data class Interrupted(val jobId: String, val title: String) : TldhUiState
 }
 
 data class ModelDownload(val spec: WhisperModelSpec, val progress: Float)

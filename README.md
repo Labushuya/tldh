@@ -26,7 +26,7 @@
    - **Kernpunkte** – questions to you, dates and amounts, requests.
    - **Antworten** – three replies in your tone (kurz, freundlich, förmlich), one tap to copy. Or copy the whole thing as a note.
    - **Transkript** – uncertain words are tinted *and* underlined (dotted = unsure, wavy = very unsure), tap to hear them.
-4. Close the result and the session is gone: audio, transcript and summary are deleted.
+4. Close the result and the session is gone: audio, transcript and summary are deleted. If the app is killed in the middle, the voice note is still there on the next start: a finished result comes back, an interrupted transcription runs again (after two interruptions you choose).
 
 Nothing is generated or invented: summaries and replies are built by rules from what was actually said.
 
@@ -34,7 +34,7 @@ Nothing is generated or invented: summaries and replies are built by rules from 
 
 - Speech recognition and summary run **only on the phone**. No cloud, no account, no analytics, no ads.
 - Internet is used for exactly two things, both only when you tap: downloading a recognition model once (60 or 190 MB, pinned revision, SHA-256 verified) and checking for app updates.
-- Audio and transcript live in a per-session folder that is wiped when you close the result, when you share the next voice note, and on the next app start (in case Android killed the app).
+- Audio and transcript live in a private job folder of the app until you close, discard or replace the voice note. Jobs older than 24 hours are deleted on the next start. The original audio is never changed or deleted.
 - Copied text is marked as sensitive, so Android 13+ hides it from the clipboard preview.
 - Notifications (progress, "Zusammenfassung fertig") never contain anything from the voice note.
 

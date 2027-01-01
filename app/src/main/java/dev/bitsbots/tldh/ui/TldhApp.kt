@@ -31,6 +31,7 @@ import dev.bitsbots.tldh.analysis.ReplyTone
 import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.share.SharedAudio
 import dev.bitsbots.tldh.ui.screens.ErrorScreen
+import dev.bitsbots.tldh.ui.screens.InterruptedScreen
 import dev.bitsbots.tldh.ui.screens.ProcessingScreen
 import dev.bitsbots.tldh.ui.screens.RecognitionStatus
 import dev.bitsbots.tldh.ui.screens.ResultScreen
@@ -64,6 +65,7 @@ private sealed interface Screen {
                 is TldhUiState.Processing -> "processing"
                 is TldhUiState.Result -> "result"
                 is TldhUiState.Error -> "error"
+                is TldhUiState.Interrupted -> "interrupted"
             }
     }
 }
@@ -147,6 +149,7 @@ fun TldhApp(
             flow is TldhUiState.Result -> engine.endSession(TldhEngine.TOAST_SESSION_DELETED)
             flow is TldhUiState.Processing -> engine.endSession(TldhEngine.TOAST_CANCELLED)
             flow is TldhUiState.NeedsModel -> engine.closeSetup()
+            flow is TldhUiState.Interrupted -> engine.discardInterrupted()
             else -> engine.endSession(null)
         }
     }
@@ -228,6 +231,11 @@ fun TldhApp(
                     message = state.message,
                     onOpenFile = { openFile() },
                     onClose = { engine.endSession(null) }
+                )
+                is TldhUiState.Interrupted -> InterruptedScreen(
+                    title = state.title,
+                    onRetry = { engine.retryInterrupted() },
+                    onDiscard = { engine.discardInterrupted() }
                 )
             }
         }

@@ -9,7 +9,7 @@ MainActivity (handles the intent once) → TldhEngine (process-wide; state machi
                                           Idle → NeedsModel → Processing → Result | Error)
   ↓                                        ↘ TldhWorkService (foreground service + wake lock while work runs)
   ↓
-SessionManager (wipe previous session, new session folder)
+JobStore (job folder in noBackupFilesDir/jobs, atomic state.json, restore on start; JobFileGuard is the only delete path)
   ↓
 AudioIngestor (format detection, size and duration limits)
   ↓
@@ -28,7 +28,7 @@ ReplySuggester (intent rules + reply templates in three tones) · NoteFormatter
   ↓
 Compose screens: Start · Setup · Processing · Result · Settings · Error
   ↓
-Close result → session wipe → Start with confirmation
+Close result → job folder removed (retire, then delete) → Start with confirmation
 ```
 
 `engine/TldhEngine.kt` owns the pipeline, model downloads and the update download as `StateFlow`s, so configuration changes and leaving the app never interrupt them; `engine/TldhWorkService.kt` keeps the process alive with a progress notification while work runs. UI code lives in `ui/`: `TldhApp.kt` (observes the engine, navigation), `screens/` (one file per screen), `components/` (glass, controls, surfaces, waveform, icons) and `theme/` (tokens from [DESIGN.md](../DESIGN.md)). Pure text formatting for the screens is in `ui/UiText.kt` and unit-tested.
@@ -42,7 +42,7 @@ Glass: `Modifier.glassSource` records the scrolling content into a `GraphicsLaye
 ```text
 Share Intent
   ↓
-SessionManager
+JobStore + JobFileGuard
   ↓
 AudioIngestor
   ↓

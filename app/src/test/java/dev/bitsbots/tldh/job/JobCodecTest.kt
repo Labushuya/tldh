@@ -1,0 +1,83 @@
+package dev.bitsbots.tldh.job
+
+import dev.bitsbots.tldh.transcription.TranscriptWord
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class JobCodecTest {
+    private fun sample() = JobRecord(
+        id = "6f1c2d3e-0000-4000-8000-000000000001",
+        status = JobStatus.DONE,
+        createdAtMs = 1_700_000_000_000L,
+        attempts = 1,
+        origin = "SHARE",
+        title = "Sprachnachricht",
+        subtitle = "Ogg Opus · 0:42 · transkribiert",
+        meta = JobMeta(
+            displayName = "PTT-20270101.opus",
+            sizeBytes = 12_345L,
+            mimeType = "audio/ogg",
+            extension = "opus",
+            durationMs = 42_000L,
+            formatName = "OGG_OPUS",
+            warnings = listOf("Länger als 3 Minuten")
+        ),
+        sampleRate = 16_000,
+        pcmBytes = 1_344_000L,
+        transcript = "Bohreraufsatz nicht vergessen",
+        words = listOf(
+            TranscriptWord("Bohreraufsatz", 1_000L, 2_100L, 0.35f),
+            TranscriptWord("nicht", null, null, 0.99f)
+        ),
+        performance = listOf("Display an: 12 s"),
+        modelName = "Base (schnell)",
+        elapsedMs = 9_000L,
+        corrections = mapOf(0 to "Bohreraufsatz")
+    )
+
+    @Test
+    fun roundTripKeepsEveryField() {
+        val record = sample()
+        assertEquals(record, JobCodec.decode(JobCodec.encode(record)))
+    }
+
+    @Test
+    fun nullableFieldsSurviveRoundTrip() {
+        val record = JobRecord(id = "abc", status = JobStatus.PREPARING, createdAtMs = 5L, origin = "FILE", title = "t", subtitle = "s")
+        assertEquals(record, JobCodec.decode(JobCodec.encode(record)))
+    }
+
+    @Test
+    fun unknownFormatVersionIsDiscarded() {
+        val text = JobCodec.encode(sample()).replace("\"formatVersion\":1", "\"formatVersion\":2")
+        assertNull(JobCodec.decode(text))
+    }
+
+    @Test
+    fun unknownStatusIsDiscarded() {
+        val text = JobCodec.encode(sample()).replace("\"status\":\"done\"", "\"status\":\"failed\"")
+        assertNull(JobCodec.decode(text))
+    }
+
+    @Test
+    fun malformedJsonIsDiscardedWithoutThrowing() {
+        assertNull(JobCodec.decode("{ not json"))
+        assertNull(JobCodec.decode(""))
+        assertNull(JobCodec.decode("[]"))
+    }
+
+    @Test
+    fun missingRequiredFieldIsDiscarded() {
+        val json = org.json.JSONObject(JobCodec.encode(sample())).apply { remove("createdAtMs") }.toString()
+        assertNull(JobCodec.decode(json))
+    }
+
+    @Test
+    fun impossibleValuesAreDiscarded() {
+        val negativeAttempts = JobCodec.encode(sample()).replace("\"attempts\":1", "\"attempts\":-1")
+        assertNull(JobCodec.decode(negativeAttempts))
+        val zeroRate = JobCodec.encode(sample()).replace("\"sampleRate\":16000", "\"sampleRate\":0")
+        assertNull(JobCodec.decode(zeroRate))
+    }
+}
