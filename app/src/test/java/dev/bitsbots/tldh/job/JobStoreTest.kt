@@ -45,6 +45,24 @@ class JobStoreTest {
     }
 
     @Test
+    fun failedCreateLeavesNoFolderBehind() {
+        setUp()
+        // The clock is read between creating the folder and storing the state; a folder in the place of
+        // the temporary file makes storing fail, like a full disk.
+        val failing = JobStore(root) {
+            File(root.listFiles()!!.single(), "state.json.tmp").mkdirs()
+            now
+        }
+        try {
+            failing.create("SHARE", "t", "s")
+            fail("create must fail")
+        } catch (_: JobStorageException) {
+            // expected
+        }
+        assertEquals(emptyList<String>(), root.list()!!.toList())
+    }
+
+    @Test
     fun leftoverTemporaryFileDoesNotBreakReading() {
         setUp()
         val record = readyJob()

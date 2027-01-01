@@ -11,7 +11,8 @@ class JobRecoveryTest {
         status: JobStatus,
         attempts: Int = 0,
         createdAtMs: Long = now - hour,
-        withMeta: Boolean = true
+        withMeta: Boolean = true,
+        resultOpens: Int = 0
     ) = JobRecord(
         id = "id",
         status = status,
@@ -21,7 +22,8 @@ class JobRecoveryTest {
         title = "t",
         subtitle = "s",
         meta = if (withMeta) JobMeta(null, null, null, null, null, "UNKNOWN", emptyList()) else null,
-        pcmBytes = 100L
+        pcmBytes = 100L,
+        resultOpens = resultOpens
     )
 
     @Test
@@ -53,6 +55,17 @@ class JobRecoveryTest {
     @Test
     fun doneJobShowsItsResult() {
         assertEquals(RecoveryAction.ShowResult, JobRecovery.decide(record(JobStatus.DONE, attempts = 1), pcmComplete = true, nowMs = now))
+    }
+
+    @Test
+    fun doneJobWithDamagedAudioStillShowsItsResult() {
+        assertEquals(RecoveryAction.ShowResult, JobRecovery.decide(record(JobStatus.DONE, attempts = 1), pcmComplete = false, nowMs = now))
+    }
+
+    @Test
+    fun resultThatFailedToShowTwiceAsksInsteadOfOpening() {
+        assertEquals(RecoveryAction.ShowResult, JobRecovery.decide(record(JobStatus.DONE, resultOpens = 1), pcmComplete = true, nowMs = now))
+        assertEquals(RecoveryAction.AskAfterCrashes, JobRecovery.decide(record(JobStatus.DONE, resultOpens = 2), pcmComplete = true, nowMs = now))
     }
 
     @Test

@@ -126,6 +126,18 @@ android {
         resValues = true
     }
 
+    testOptions {
+        unitTests {
+            // Engine and screen tests run the real app on Robolectric.
+            isIncludeAndroidResources = true
+            all {
+                it.maxHeapSize = "1500m"
+                // Lists every test, so the CI log shows what ran and what was skipped.
+                it.testLogging { events("passed", "skipped", "failed") }
+            }
+        }
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -163,6 +175,10 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     // Real org.json for JVM unit tests; android.jar only ships stubs.
     testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("androidx.test:core:1.7.0")
+    testImplementation(platform("androidx.compose:compose-bom:2026.04.01"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
 
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.04.01"))
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

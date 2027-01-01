@@ -33,6 +33,7 @@ class JobCodecTest {
         performance = listOf("Display an: 12 s"),
         modelName = "Base (schnell)",
         elapsedMs = 9_000L,
+        resultOpens = 2,
         corrections = mapOf(0 to "Bohreraufsatz")
     )
 
@@ -77,6 +78,8 @@ class JobCodecTest {
     fun impossibleValuesAreDiscarded() {
         val negativeAttempts = JobCodec.encode(sample()).replace("\"attempts\":1", "\"attempts\":-1")
         assertNull(JobCodec.decode(negativeAttempts))
+        val negativeOpens = JobCodec.encode(sample()).replace("\"resultOpens\":2", "\"resultOpens\":-1")
+        assertNull(JobCodec.decode(negativeOpens))
         val zeroRate = JobCodec.encode(sample()).replace("\"sampleRate\":16000", "\"sampleRate\":0")
         assertNull(JobCodec.decode(zeroRate))
     }

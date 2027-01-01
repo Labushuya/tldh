@@ -3,13 +3,20 @@ package dev.bitsbots.tldh.job
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeNoException
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.AccessDeniedException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
 
 class JobFileGuardTest {
     @get:Rule
@@ -128,11 +135,42 @@ class JobFileGuardTest {
         assertTrue(target.isFile)
     }
 
+    /** Two clean-ups can meet, e.g. when two voice notes are closed right after each other. */
+    @Test
+    fun entryThatVanishedDuringTheWalkDoesNotStopIt() {
+        val gone = tmp.root.toPath().resolve("gone.pcm")
+        assertEquals(FileVisitResult.CONTINUE, JobFileGuard.RemoveWithoutFollowing.visitFileFailed(gone, NoSuchFileException(gone.toString())))
+        assertThrows(AccessDeniedException::class.java) {
+            JobFileGuard.RemoveWithoutFollowing.visitFileFailed(gone, AccessDeniedException(gone.toString()))
+        }
+    }
+
+    @Test
+    fun overlappingDeletesRemoveEverything() {
+        assumeFalse("Windows locks files that are being deleted", System.getProperty("os.name").startsWith("Windows"))
+        setUp()
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(30) { round ->
+                val dir = File(root, "job-$round").apply { mkdirs() }
+                repeat(200) { File(dir, "file-$it").writeText("x") }
+                val start = CyclicBarrier(2)
+                val deletes = List(2) { pool.submit<Boolean> { start.await(); JobFileGuard.delete(root, dir) } }
+                deletes.forEach { assertTrue(it.get()) }
+                assertFalse(dir.exists())
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     private fun symlinkOrSkip(link: java.nio.file.Path, target: java.nio.file.Path) {
         try {
             Files.createSymbolicLink(link, target)
         } catch (error: Exception) {
-            // Windows needs Developer Mode or a privilege for symbolic links; CI runs on Linux.
+            // Windows needs Developer Mode or a privilege for symbolic links. CI runs on Linux, where
+            // these tests must not be skipped unnoticed.
+            if (System.getenv("CI") != null) throw error
             assumeNoException("symbolic links not available here", error)
         }
         assertEquals(true, Files.isSymbolicLink(link))

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Stands in for whisper-cli in engine tests (Linux, macOS). FakeWhisper.cs does the same on Windows.
+dir=$(dirname "$0")
+mode=$(cat "$dir/mode.txt")
+while [ $# -gt 1 ]; do
+  [ "$1" = "-of" ] && out="$2"
+  shift
+done
+echo "$out" >> "$dir/runs.txt"
+echo "whisper_print_progress_callback: progress =  50%" >&2
+echo "[00:00:00.000 --> 00:00:01.000]  Hallo Welt"
+if [ "$mode" = "hold" ]; then
+  n=0
+  while [ ! -e "$dir/release" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+fi
+[ "$mode" = "killed" ] && exit 137
+[ "$mode" = "no-output" ] && exit 0
+printf '%s' '{"transcription":[{"offsets":{"from":0,"to":1000},"text":" Hallo Welt","tokens":[{"text":" Hallo","offsets":{"from":0,"to":500},"p":0.9},{"text":" Welt","offsets":{"from":500,"to":1000},"p":0.3}]}]}' > "$out.json"
+printf '%s' 'Hallo Welt' > "$out.txt"
+# A folder in the place of the temporary state file makes storing the finished result fail.
+[ "$mode" = "block-state" ] && mkdir "$(dirname "$out")/state.json.tmp"
+exit 0
