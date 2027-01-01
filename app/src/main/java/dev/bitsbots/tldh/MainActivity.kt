@@ -2,6 +2,7 @@ package dev.bitsbots.tldh
 
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -24,6 +25,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // On Android 13+ no picture with the voice note's text is saved for the recents overview. Opened
+        // straight from tl;dh, the overview still shows the app live; older versions save a picture.
+        // Screenshots stay possible (no FLAG_SECURE).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
         // tl;dh is always dark: light system-bar icons regardless of the system theme.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -52,18 +57,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        engine.uiVisible = true
+        engine.onVisible()
         WorkNotifications.cancelFinished(this)
     }
 
     override fun onStop() {
-        engine.uiVisible = false
+        engine.onHidden()
         super.onStop()
-    }
-
-    override fun onDestroy() {
-        if (isFinishing && !isChangingConfigurations) engine.onUiFinished()
-        super.onDestroy()
     }
 
     private fun handleShare(intent: Intent?) {

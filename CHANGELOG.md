@@ -6,6 +6,31 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ## [Unreleased]
 
+### Added
+- A voice note survives a crash or a process kill. Its working copy and state are kept in the app's private storage until the note is closed, discarded or replaced, and are restored on the next start: a finished result comes back with its details, an interrupted transcription runs again once, and after a second interruption the app asks whether to retry or discard.
+- If processing fails for a reason that can go away (storage full, recognition stopped, memory short), tl;dh names the reason and offers "Erneut versuchen" and "Verwerfen" instead of dropping the voice note. Only files it rejects or cannot decode end right away.
+- First use without a model: the voice note is taken over before the download, so it survives leaving or losing the app during setup. Closing the setup asks before it discards the note.
+- A finished result whose audio copy is missing or damaged is still shown; only listening to single words is off, with a note saying so.
+- On Android 13 and newer, Android no longer saves a picture of tl;dh for the recents overview (`setRecentsScreenshotEnabled(false)`). If you open the overview straight from a result, Android still shows the open app live, and older versions show a picture as before. Screenshots stay possible.
+
+### Changed
+- On the question about an interrupted voice note, the back gesture only leaves the app. Only "Verwerfen" deletes.
+- A finished result is shown even if storing it fails, and a result that could not be shown twice is not opened automatically again.
+- "Abbrechen" in a progress notification from before a crash ends the voice note instead of starting it again, also when the app already asks whether to retry or discard it. A finished result stays.
+- The note's date is when the voice note came in, also after a restart.
+- Voice-note data is deleted in one place only, with a guard that refuses paths outside the app's job folders, `..` and symbolic links. The original audio is never modified or deleted.
+- Voice notes older than 24 hours are removed on the next start and when returning to the app, with a short message; a running transcription is finished first. `tldh-session-*` folders from earlier versions are removed on start.
+- Whisper's temporary WAV file and its process are cleaned up also when starting the process fails.
+- The progress notification has percentage and remaining time in its title ("45 % · noch etwa 2 min"), so both are visible while it is collapsed. Before, they were in the text, which Android cut off or left out. Downloads start with the percentage too ("45 % geladen").
+- The privacy note on the start screen is shorter and says the same.
+
+### Fixed
+- Tint and underline of uncertain words sit on their word on every line. From the second line on they were too high, and the underline ran through the word like a strikethrough. A word that wraps is marked on both lines.
+- "Technischer Grund" on the error page is one short line, e.g. "Erkennung beendet, Code 137", instead of whisper's progress output or an internal file path. Whisper's own output goes to the log of debug builds only.
+- Text behind the short confirmation, the top bars and the bottom button area no longer shows through.
+- On the start screen, content no longer scrolls into the clock and icons of the status bar.
+- In the result and the settings, text no longer runs behind the buttons of the navigation bar while scrolling.
+
 
 ## [0.7.6] - 2026-11-06
 

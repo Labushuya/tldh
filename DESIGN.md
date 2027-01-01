@@ -259,11 +259,11 @@ Depth comes from surface steps: background → surface → surface-raised. There
 
 **The Glass Rule.** Frosted glass appears only on chrome that floats above content, and only while content is actually underneath it:
 
-- **Top bars** (result, settings, processing) are transparent at rest and turn into glass as soon as the content scrolls below them: a 28 dp backdrop blur, a glass-bar tint and a white hairline at 8 % along the bottom edge.
-- **Bottom docks** (start, processing, setup, error) do the same in reverse: glass while more content is hidden below.
+- **Top bars** (result, settings, processing) are transparent at rest and turn into glass as soon as the content scrolls below them: a 28 dp backdrop blur, a glass-bar tint and a white hairline at 8 % along the bottom edge. The start screen has no top bar; there the same glass covers the status bar only.
+- **Bottom docks** (start, processing, setup, error) do the same in reverse: glass while more content is hidden below. The result and the settings have no dock; there the same glass covers the navigation bar only.
 - **Floating panes** (the "Session gelöscht" toast, the snippet player) are always glass: glass-pane tint, blur, and a lit outline that fades from 18 % white at the top to 4 % at the bottom.
 
-Backdrop blur needs Android 12 (RenderEffect). On older versions the same elements get a near-opaque tint, so text contrast never depends on the blur.
+Every pane lies on the opaque background color, so sharp text from below never shows through. Backdrop blur needs Android 12 (RenderEffect); older versions show the same pane without blur, so text contrast never depends on it.
 
 Surfaces and the primary button carry a subtle **lit rim**: a 1 dp border whose white fades from about 9 % (22 % on the button) at the top edge to nothing, like light catching the edge of a pane. It is a nuance, not a border you notice.
 
@@ -293,7 +293,7 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 
 **Waveform.** 3 dp bars on a 6 dp pitch. Idle bars use outline color; progress fills them with glow up to a blinking white frontier. The processing waveform is computed from the real loudness of the voice note.
 
-**Toast.** Glass pane with a success check and one sentence, shown for about three seconds after a session is deleted or a run is cancelled.
+**Toast.** Glass pane with a success check and one sentence, shown for about three seconds after a session is deleted, discarded or expired, or a run is cancelled.
 
 ## Do's and Don'ts
 
@@ -302,6 +302,7 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 - Do use glass only for floating chrome, and only when something is underneath.
 - Do return to the start screen with a confirmation after closing a result; never leave old content on screen.
 - Do label every icon-only button for TalkBack.
+- Do keep a waiting voice note (interrupted, or before the model is set up) until the user taps "Verwerfen". Back leaves the app or asks; it never deletes.
 - Don't use gradients as backgrounds, glows behind cards, or neon outlines.
 - Don't use the accent or glow color for small text.
 - Don't use emoji or AI sparkle icons; icons are 24 dp line icons with round caps.

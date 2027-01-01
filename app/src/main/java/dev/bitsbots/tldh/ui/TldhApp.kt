@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -30,7 +31,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bitsbots.tldh.analysis.ReplyTone
 import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.share.SharedAudio
+import dev.bitsbots.tldh.ui.screens.ConfirmDialog
 import dev.bitsbots.tldh.ui.screens.ErrorScreen
+import dev.bitsbots.tldh.ui.screens.InterruptedScreen
 import dev.bitsbots.tldh.ui.screens.ProcessingScreen
 import dev.bitsbots.tldh.ui.screens.RecognitionStatus
 import dev.bitsbots.tldh.ui.screens.ResultScreen
@@ -47,6 +50,7 @@ private const val PREFS = "tldh_settings"
 private const val KEY_TONE = "reply_tone"
 private const val KEY_MARK_UNCERTAIN = "mark_uncertain"
 private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
+private const val RESULT_SETTLED_MS = 1000L
 
 /** What is on screen: the settings page or the current step of the voice-note flow. */
 private sealed interface Screen {
@@ -60,10 +64,11 @@ private sealed interface Screen {
         override val key: String
             get() = when (state) {
                 TldhUiState.Idle -> "start"
-                is TldhUiState.NeedsModel -> "setup"
+                TldhUiState.NeedsModel -> "setup"
                 is TldhUiState.Processing -> "processing"
                 is TldhUiState.Result -> "result"
                 is TldhUiState.Error -> "error"
+                is TldhUiState.Interrupted -> "interrupted"
             }
     }
 }
@@ -141,12 +146,30 @@ fun TldhApp(
         prefs.edit().putString(KEY_TONE, selected.name).apply()
     }
 
-    BackHandler(enabled = showSettings || flow !is TldhUiState.Idle) {
+    // Closing the setup would delete the voice note that waits for it, so that needs a clear yes.
+    var confirmDiscard by remember { mutableStateOf(false) }
+    if (confirmDiscard && flow is TldhUiState.NeedsModel) {
+        ConfirmDialog(
+            title = "Sprachnachricht verwerfen?",
+            text = "Ohne Erkennungsmodell kann tl;dh sie nicht lesen. Beim Verwerfen wird die Audiokopie gelöscht, die Originaldatei bleibt unberührt.",
+            confirm = "Verwerfen",
+            dismiss = "Weiter einrichten",
+            onConfirm = {
+                confirmDiscard = false
+                engine.closeSetup()
+            },
+            onDismiss = { confirmDiscard = false }
+        )
+    }
+
+    // While the user has to decide about an interrupted voice note, back only leaves the app:
+    // nothing is discarded by a gesture.
+    BackHandler(enabled = showSettings || (flow !is TldhUiState.Idle && flow !is TldhUiState.Interrupted)) {
         when {
             showSettings -> showSettings = false
             flow is TldhUiState.Result -> engine.endSession(TldhEngine.TOAST_SESSION_DELETED)
             flow is TldhUiState.Processing -> engine.endSession(TldhEngine.TOAST_CANCELLED)
-            flow is TldhUiState.NeedsModel -> engine.closeSetup()
+            flow is TldhUiState.NeedsModel -> confirmDiscard = true
             else -> engine.endSession(null)
         }
     }
@@ -204,30 +227,43 @@ fun TldhApp(
                     onOpenFile = { openFile() },
                     onOpenSettings = { showSettings = true }
                 )
-                is TldhUiState.NeedsModel -> SetupScreen(
+                TldhUiState.NeedsModel -> SetupScreen(
                     models = models,
-                    hasPendingAudio = state.pending != null,
                     onDownload = { spec -> engine.downloadModel(spec) },
                     onUseInstalled = { spec -> engine.useInstalledModel(spec) },
-                    onClose = { engine.closeSetup() }
+                    onClose = { confirmDiscard = true }
                 )
                 is TldhUiState.Processing -> ProcessingScreen(
                     info = state.info,
                     background = background,
                     onCancel = { engine.endSession(TldhEngine.TOAST_CANCELLED) }
                 )
-                is TldhUiState.Result -> ResultScreen(
-                    result = state,
-                    markUncertain = markUncertain,
-                    tone = tone,
-                    onToneChange = { changeTone(it) },
-                    onClose = { engine.endSession(TldhEngine.TOAST_SESSION_DELETED) }
-                )
+                is TldhUiState.Result -> {
+                    ResultScreen(
+                        result = state,
+                        markUncertain = markUncertain,
+                        tone = tone,
+                        onToneChange = { changeTone(it) },
+                        onClose = { engine.endSession(TldhEngine.TOAST_SESSION_DELETED) }
+                    )
+                    // Drawn and still alive a moment later: showing this result is safe.
+                    LaunchedEffect(state) {
+                        repeat(2) { withFrameNanos { } }
+                        delay(RESULT_SETTLED_MS)
+                        engine.onResultShown()
+                    }
+                }
                 is TldhUiState.Error -> ErrorScreen(
                     title = state.title,
                     message = state.message,
                     onOpenFile = { openFile() },
                     onClose = { engine.endSession(null) }
+                )
+                is TldhUiState.Interrupted -> InterruptedScreen(
+                    title = state.title,
+                    problem = state.problem,
+                    onRetry = { engine.retryInterrupted() },
+                    onDiscard = { engine.discardInterrupted() }
                 )
             }
         }

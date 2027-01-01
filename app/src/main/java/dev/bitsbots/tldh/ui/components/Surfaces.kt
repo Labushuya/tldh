@@ -244,7 +244,8 @@ fun MarkedText(
     )
 }
 
-private class MarkSegment(val left: Float, val right: Float, val baseline: Float, val style: MarkStyle)
+/** The part of a mark that lies on one line. */
+internal data class MarkSegment(val left: Float, val right: Float, val baseline: Float, val style: MarkStyle)
 
 /** Recomputes underline positions only when the layout or the marks change. */
 private class MarkGeometryCache {
@@ -256,24 +257,28 @@ private class MarkGeometryCache {
         if (layout !== this.layout || marks !== this.marks) {
             this.layout = layout
             this.marks = marks
-            segments = marks.mapNotNull { segmentOf(layout, it) }
+            segments = marks.flatMap { markSegments(layout, it) }
         }
         return segments
     }
+}
 
-    private fun segmentOf(layout: TextLayoutResult, mark: TextMark): MarkSegment? {
-        if (layout.lineCount == 0 || mark.end <= mark.start) return null
-        if (mark.end > layout.layoutInput.text.length) return null
-        val lastVisible = layout.getLineEnd(layout.lineCount - 1, visibleEnd = true)
-        if (mark.start >= lastVisible) return null
-        val line = layout.getLineForOffset(mark.start)
-        val endLine = layout.getLineForOffset(mark.end - 1)
-        val left = layout.getHorizontalPosition(mark.start, usePrimaryDirection = true)
-        val right = if (endLine == line) layout.getHorizontalPosition(mark.end, usePrimaryDirection = true) else layout.getLineRight(line)
-        if (!(right > left) || right - left > layout.size.width + 1f) return null
-        // Baseline offset is the same on every line because the text uses a single style.
-        val baseline = layout.getLineTop(line) + (layout.firstBaseline - layout.getLineTop(0))
-        return MarkSegment(left, right, baseline, mark.style)
+/**
+ * Where to draw [mark]: one segment per line, because a long or hyphenated word can wrap. Each uses
+ * the baseline of its own line: the distance from line top to baseline differs, because Compose
+ * trims the extra line height above the first line.
+ */
+internal fun markSegments(layout: TextLayoutResult, mark: TextMark): List<MarkSegment> {
+    if (layout.lineCount == 0 || mark.end <= mark.start || mark.end > layout.layoutInput.text.length) return emptyList()
+    // Nothing is drawn for text that was cut off by maxLines.
+    val end = minOf(mark.end, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+    if (mark.start >= end) return emptyList()
+    return (layout.getLineForOffset(mark.start)..layout.getLineForOffset(end - 1)).mapNotNull { line ->
+        val left = layout.getHorizontalPosition(maxOf(mark.start, layout.getLineStart(line)), usePrimaryDirection = true)
+        // At a wrap inside the word, the position of the next character is already on the next line.
+        val wraps = end > layout.getLineEnd(line, visibleEnd = true)
+        val right = if (wraps) layout.getLineRight(line) else layout.getHorizontalPosition(end, usePrimaryDirection = true)
+        if (right > left) MarkSegment(left, right, layout.getLineBaseline(line), mark.style) else null
     }
 }
 

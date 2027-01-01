@@ -43,6 +43,16 @@ class UiTextTest {
     }
 
     @Test
+    fun notificationTitleHasThePercentageFirstAndThenTheRemainingTime() {
+        assertEquals("0 % transkribiert", UiText.progressTitle(progress = 0, seconds = null))
+        assertEquals("20 % · noch etwa 3 min", UiText.progressTitle(progress = 20, seconds = 170))
+        assertEquals("50 % · noch etwa 1 min", UiText.progressTitle(progress = 50, seconds = 60))
+        assertEquals("69 % · noch etwa 20 s", UiText.progressTitle(progress = 69, seconds = 19))
+        assertEquals("94 % · gleich fertig", UiText.progressTitle(progress = 94, seconds = 3))
+        assertEquals("100 % · gleich fertig", UiText.progressTitle(progress = 100, seconds = null))
+    }
+
+    @Test
     fun livePreviewKeepsTheNewestWords() {
         val text = (1..80).joinToString(" ") { "wort$it" }
         val preview = UiText.livePreview(text, maxChars = 60)

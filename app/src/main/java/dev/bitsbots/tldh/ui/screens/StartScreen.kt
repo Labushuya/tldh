@@ -160,6 +160,14 @@ fun StartScreen(
                     Text("Offline · nichts wird hochgeladen", style = TldhType.Small)
                 }
                 GroupDivider(inset = 0.dp)
+                Text(
+                    "Verarbeitet wird nur auf diesem Gerät. Bis zum Abschluss liegt eine Kopie im privaten App-Speicher, " +
+                        "spätestens nach 24 Stunden wird sie beim nächsten Öffnen gelöscht. Das Original bleibt unberührt.",
+                    style = TldhType.Small,
+                    color = TldhColors.TextMuted,
+                    modifier = Modifier.padding(vertical = 10.dp)
+                )
+                GroupDivider(inset = 0.dp)
             }
         }
     }

@@ -15,7 +15,7 @@ Please open a private security advisory on GitHub or contact the maintainer priv
 - no cloud LLM
 - no analytics
 - no telemetry
-- no persistent audio/transcript/result storage
+- audio copy, transcript and result only in the app's private storage and only until the voice note is closed; anything older than 24 hours is deleted the next time the app is opened
 - fully offline-capable core app behavior
 - network access only for explicit manual GitHub stable-release update checks
 - SHA256 verification before APK install handoff

@@ -63,6 +63,14 @@ object UiText {
         else -> "Noch etwa ${(seconds + 30) / 60} Minuten."
     }
 
+    /** Percentage first, then the remaining time, short enough for one line in a narrow notification. */
+    fun progressTitle(progress: Int, seconds: Int?): String = when {
+        progress >= 100 || (seconds != null && seconds <= 5) -> "$progress % · gleich fertig"
+        seconds == null -> "$progress % transkribiert"
+        seconds < 60 -> "$progress % · noch etwa ${roundTo5(seconds)} s"
+        else -> "$progress % · noch etwa ${(seconds + 30) / 60} min"
+    }
+
     private fun roundTo5(seconds: Int): Int = maxOf(5, ((seconds + 2) / 5) * 5)
 
     /** The tail of the live transcript, so the newest words stay visible. */

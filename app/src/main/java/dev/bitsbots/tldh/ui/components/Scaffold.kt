@@ -52,7 +52,9 @@ import dev.bitsbots.tldh.ui.theme.TldhType
 
 /**
  * Screen frame: scrolling content with an optional top bar and bottom dock. Both float above the
- * content and turn to frosted glass only while content is actually underneath them.
+ * content and turn to frosted glass only while content is actually underneath them. Without a top bar
+ * the glass still covers the status bar, so nothing scrolls into the clock and the system icons, and
+ * without a bottom dock it covers the navigation bar, so nothing runs behind its buttons.
  */
 @Composable
 fun GlassScaffold(
@@ -90,33 +92,29 @@ fun GlassScaffold(
                 .padding(contentPadding),
             content = content
         )
-        if (topBar != null) {
-            GlassPane(
-                state = glass,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { topHeight = it.height },
-                edge = GlassEdge.Bottom,
-                visibility = { scrollState.value / fadeDistance },
-                invalidation = { scrollState.value }
-            ) {
-                Box(Modifier.windowInsetsPadding(WindowInsets.statusBars)) { topBar() }
-            }
+        GlassPane(
+            state = glass,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { topHeight = it.height },
+            edge = GlassEdge.Bottom,
+            visibility = { scrollState.value / fadeDistance },
+            invalidation = { scrollState.value }
+        ) {
+            Box(Modifier.windowInsetsPadding(WindowInsets.statusBars)) { topBar?.invoke() }
         }
-        if (bottomBar != null) {
-            GlassPane(
-                state = glass,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { bottomHeight = it.height },
-                edge = GlassEdge.Top,
-                visibility = { (scrollState.maxValue - scrollState.value) / fadeDistance },
-                invalidation = { scrollState.value }
-            ) {
-                Box(Modifier.windowInsetsPadding(WindowInsets.navigationBars)) { bottomBar() }
-            }
+        GlassPane(
+            state = glass,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .onSizeChanged { bottomHeight = it.height },
+            edge = GlassEdge.Top,
+            visibility = { (scrollState.maxValue - scrollState.value) / fadeDistance },
+            invalidation = { scrollState.value }
+        ) {
+            Box(Modifier.windowInsetsPadding(WindowInsets.navigationBars)) { bottomBar?.invoke() }
         }
         overlay()
     }

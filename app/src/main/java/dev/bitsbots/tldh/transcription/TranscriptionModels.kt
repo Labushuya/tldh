@@ -17,7 +17,7 @@ data class TranscriptionOutcome(
     val elapsedMs: Long? = null,
     val modelName: String? = null,
     val words: List<TranscriptWord> = emptyList(),
-    /** Prepared 16 kHz mono PCM16 of this session, kept until the session wipe for snippet playback. */
+    /** Prepared 16 kHz mono PCM16 for snippet playback; null when the copy is missing or damaged. */
     val pcmFile: File? = null,
     val sampleRate: Int = 16_000,
     /** Speed, cores and clock per display/app state while whisper ran, for the technical details. */

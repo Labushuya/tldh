@@ -16,6 +16,8 @@ class RuleBasedSummaryEngine {
     fun summarize(
         metadata: AudioMetadata,
         transcription: TranscriptionOutcome,
+        /** When the voice note came in; dates the note, also when the result is shown again later. */
+        receivedAtMs: Long,
         source: String = "Teilen (ACTION_SEND)"
     ): AudioSummary {
         val name = metadata.displayName ?: "geteilte Audiodatei"
@@ -52,7 +54,7 @@ class RuleBasedSummaryEngine {
             tasks = analysis?.tasks.orEmpty(),
             checks = analysis?.checks.orEmpty(),
             replies = analysis?.takeIf { transcript != null }?.let { ReplySuggester.suggest(it) },
-            note = analysis?.takeIf { transcript != null }?.let { NoteFormatter.format(it, noteLabel(durationText)) },
+            note = analysis?.takeIf { transcript != null }?.let { NoteFormatter.format(it, noteLabel(receivedAtMs, durationText)) },
             warnings = warnings,
             transcript = transcript,
             transcriptionStatus = "${transcription.engine}: ${transcription.status.name.lowercase()}",
@@ -60,8 +62,8 @@ class RuleBasedSummaryEngine {
         )
     }
 
-    private fun noteLabel(durationText: String): String =
-        "${java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.GERMANY).format(java.util.Date())} · $durationText"
+    private fun noteLabel(receivedAtMs: Long, durationText: String): String =
+        "${java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.GERMANY).format(java.util.Date(receivedAtMs))} · $durationText"
 
     private fun humanBytes(bytes: Long): String {
         val mib = 1024L * 1024L

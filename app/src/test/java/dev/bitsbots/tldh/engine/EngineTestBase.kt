@@ -1,0 +1,221 @@
+package dev.bitsbots.tldh.engine
+
+import android.app.Application
+import android.media.MediaFormat
+import android.net.Uri
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import dev.bitsbots.tldh.job.JobMeta
+import dev.bitsbots.tldh.job.JobRecord
+import dev.bitsbots.tldh.job.JobStatus
+import dev.bitsbots.tldh.job.JobStore
+import dev.bitsbots.tldh.share.SharedAudio
+import dev.bitsbots.tldh.transcription.TranscriptWord
+import dev.bitsbots.tldh.transcription.WhisperModelCatalog
+import dev.bitsbots.tldh.ui.AudioOrigin
+import dev.bitsbots.tldh.ui.PendingAudio
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowMediaExtractor
+import org.robolectric.shadows.util.DataSource
+import java.io.File
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+
+/**
+ * Runs the real [TldhEngine] on Robolectric with real files and a real child process that stands in
+ * for whisper-cli. "Process death" means: the engine and its work are gone, the files stay.
+ */
+abstract class EngineTestBase {
+    protected lateinit var app: Application
+    protected lateinit var jobs: File
+    private lateinit var lib: File
+
+    @Before
+    fun setUpEngine() {
+        app = ApplicationProvider.getApplicationContext()
+        lib = File(app.cacheDir, "fake-lib").apply { mkdirs() }
+        FakeWhisper.installTo(File(lib, "libwhisper_cli.so"))
+        app.applicationInfo.nativeLibraryDir = lib.absolutePath
+        jobs = File(app.noBackupFilesDir, "jobs")
+        installModel()
+        whisper("ok")
+        killProcess()
+    }
+
+    @After
+    fun tearDownEngine() = killProcess()
+
+    protected val engine: TldhEngine get() = TldhEngine.get(app)
+    protected val state get() = engine.flow.value
+
+    protected fun killProcess() {
+        val field = TldhEngine::class.java.getDeclaredField("instance").apply { isAccessible = true }
+        (field.get(null) as TldhEngine?)?.let { old ->
+            val scope = TldhEngine::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(old) as CoroutineScope
+            scope.cancel()
+            settle()
+        }
+        field.set(null, null)
+        shadowOf(app).clearStartedServices()
+    }
+
+    protected fun installModel() {
+        modelFile().apply { parentFile!!.mkdirs() }
+        RandomAccessFile(modelFile(), "rw").use { it.setLength(WhisperModelCatalog.base.sizeBytes) }
+    }
+
+    protected fun removeModel() = assertTrue(modelFile().delete())
+
+    private fun modelFile() = File(app.filesDir, "whisper-models/${WhisperModelCatalog.base.fileName}")
+
+    /** ok, hold (until [releaseWhisper]), killed, no-output, block-state: see resources/fake-whisper. */
+    protected fun whisper(mode: String) {
+        File(lib, "release").delete()
+        File(lib, "mode.txt").writeText(mode)
+    }
+
+    protected fun releaseWhisper() = File(lib, "release").writeText("")
+
+    /** One output path per started whisper process. */
+    protected fun runs(): List<String> = File(lib, "runs.txt").takeIf { it.isFile }?.readLines().orEmpty()
+
+    /** Lets the main thread and the IO threads work until [condition] holds. */
+    protected fun await(what: String, condition: () -> Boolean) {
+        val deadline = deadline(20)
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idleFor(50, TimeUnit.MILLISECONDS)
+            if (condition()) return
+            assertTrue("Timed out waiting for: $what (state: ${describe(TldhEngine.get(app).flow.value)}, files: ${files()})", realNanos() < deadline)
+            Thread.sleep(10)
+        }
+    }
+
+    protected inline fun <reified T> awaitState(): T {
+        await(T::class.java.simpleName) { state is T }
+        return state as T
+    }
+
+    /** Time for things that must not happen. */
+    protected fun settle(ms: Long = 400) {
+        val deadline = realNanos() + TimeUnit.MILLISECONDS.toNanos(ms)
+        while (realNanos() < deadline) {
+            shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
+            Thread.sleep(10)
+        }
+    }
+
+    /** Robolectric replaces the System clocks in the code it loads; java.time keeps the real one. */
+    private fun realNanos() = Duration.between(Instant.EPOCH, Instant.now()).toNanos()
+
+    private fun deadline(seconds: Long) = realNanos() + TimeUnit.SECONDS.toNanos(seconds)
+
+    private fun describe(value: Any) = value.toString().take(160)
+
+    /** Everything in the job list. Entries may vanish while this runs. */
+    protected fun files(dir: File = jobs): List<String> =
+        dir.listFiles().orEmpty().flatMap { listOf(it.relativeTo(jobs).invariantSeparatorsPath) + files(it) }
+
+    protected fun awaitNoJobFiles() = await("no job files") { files().isEmpty() }
+
+    protected fun onDisk(): JobRecord = JobStore(jobs).read(jobs.list()!!.single())!!
+
+    /** A job as an earlier process left it. */
+    protected fun storedJob(
+        status: JobStatus,
+        attempts: Int = 0,
+        resultOpens: Int = 0,
+        createdAtMs: Long = System.currentTimeMillis(),
+        withAudio: Boolean = true
+    ): JobRecord {
+        val store = JobStore(jobs)
+        val created = store.create("SHARE", "Sprachnachricht", "WhatsApp")
+        if (withAudio) store.pcmFileOf(created.id).writeBytes(ByteArray(PCM_BYTES) { (it % 7).toByte() })
+        val record = if (status == JobStatus.PREPARING) {
+            created.copy(createdAtMs = createdAtMs)
+        } else {
+            created.copy(
+                status = status,
+                attempts = attempts,
+                resultOpens = resultOpens,
+                createdAtMs = createdAtMs,
+                meta = JobMeta("PTT-20270101-WA0001.opus", 4_000, "audio/ogg", "opus", 2_000, "OGG_OPUS", emptyList()),
+                pcmBytes = PCM_BYTES.toLong(),
+                transcript = "Ich komme nicht um 17 Uhr.".takeIf { status == JobStatus.DONE },
+                words = if (status == JobStatus.DONE) {
+                    "Ich komme nicht um 17 Uhr.".split(" ").mapIndexed { i, word -> TranscriptWord(word, i * 300L, i * 300L + 200L, if (word == "nicht") 0.3f else 0.95f) }
+                } else {
+                    emptyList()
+                }
+            )
+        }
+        store.write(record)
+        return record
+    }
+
+    /** A voice note in the messenger's folder, readable through its URI like a shared one. */
+    protected fun voiceNote(name: String = "PTT-20270101-WA0001.opus", open: (File) -> InputStream = { it.inputStream() }): File {
+        val file = File(app.cacheDir, "messenger/$name").apply { parentFile!!.mkdirs() }
+        file.writeBytes("OggS".toByteArray() + ByteArray(24) + "OpusHead".toByteArray() + ByteArray(4_000) { it.toByte() })
+        val uri = Uri.fromFile(file)
+        ShadowMediaExtractor.addTrack(
+            DataSource.toDataSource(app, uri, null),
+            MediaFormat.createAudioFormat("audio/opus", 16_000, 1),
+            ByteArray(6_400) { (it % 50).toByte() }
+        )
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { open(file) }
+        return file
+    }
+
+    protected fun share(file: File) = engine.process(PendingAudio(SharedAudio(Uri.fromFile(file), "audio/ogg"), AudioOrigin.SHARE))
+
+    protected fun startedServices(): Int {
+        var count = 0
+        while (shadowOf(app).nextStartedService != null) count++
+        return count
+    }
+
+    protected companion object {
+        const val PCM_BYTES = 64_000
+        const val DAY_MS = 24L * 60L * 60L * 1000L
+    }
+}
+
+/** The fake whisper-cli: a shell script, or on Windows a small program built with the system's C# compiler. */
+private object FakeWhisper {
+    private val windows = System.getProperty("os.name").orEmpty().startsWith("Windows")
+
+    private val program: File by lazy {
+        val dir = Files.createTempDirectory("fake-whisper").toFile()
+        if (windows) buildForWindows(dir) else File(dir, "fake-whisper.sh").also { copyResource("fake-whisper.sh", it) }
+    }
+
+    fun installTo(target: File) {
+        program.copyTo(target, overwrite = true)
+        assertTrue(target.setExecutable(true))
+    }
+
+    private fun buildForWindows(dir: File): File {
+        val compiler = File(System.getenv("WINDIR") ?: "C:\\Windows", "Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe")
+        assumeTrue("C# compiler for the fake whisper-cli not found", compiler.isFile)
+        val source = File(dir, "FakeWhisper.cs").also { copyResource("FakeWhisper.cs", it) }
+        val exe = File(dir, "fake-whisper.exe")
+        val build = ProcessBuilder(compiler.path, "/nologo", "/out:${exe.path}", source.path).redirectErrorStream(true).start()
+        val output = build.inputStream.bufferedReader().readText()
+        assertEquals(output, 0, build.waitFor())
+        return exe
+    }
+
+    private fun copyResource(name: String, target: File) =
+        requireNotNull(javaClass.getResourceAsStream("/fake-whisper/$name")).use { input -> target.outputStream().use { input.copyTo(it) } }
+}
