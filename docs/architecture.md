@@ -16,10 +16,12 @@ AudioIngestor (format detection, size and duration limits)
 PcmAudioPreparer (MediaCodec decode → 16 kHz mono PCM16) → WaveformSampler (loudness bars)
   ↓
 SpeechRecognizer (a child process per run, see below)
-  ├─ TinyAsrTranscriber ("Schnell": tinyasr-cli, one JSON line per piece of speech)
+  ├─ TinyAsrTranscriber ("Schnell": tinyasr-cli, one JSON line per piece of speech, second try for places it left out)
   └─ WhisperCliTranscriber (whisper-cli; WhisperJsonParser → WordAssembler)
   ↓
 words with times and probabilities
+  ↓
+SpeechGaps (speech without words, from the audio, the word times and the recognizer's voice detection)
   ↓
 TranscriptAnalyzer (SentenceSplitter, CriticalWordDetector, sentence scoring)
   ↓
@@ -51,7 +53,30 @@ Close result → job folder removed (retire, then delete) → Start with confirm
 - To add a recognizer: an entry in `RecognitionEngine`, an implementation in `Recognizers.locate` and its models in `RecognitionModels`.
 - `RecognitionModelStore` downloads a model's files one by one: size and SHA-256 are checked before and after unpacking, a file gets its final name only when it is complete, and the next try loads only what is missing.
 - Output that is cut off or unreadable is a failed run, never a shortened transcript. A word without a probability counts as unsure.
+- `RecognitionResult.speech` is optional: where the recognizer's own voice detection hears speech. `SpeechGaps` uses it if it is there and works without it.
 - The thread rule (cores with at least 70 % of the top clock, 2 to 6) is the same for all recognizers.
+
+### Speech without words
+
+A recognizer can leave out what it does not understand. TinyASR's voice detection (Silero VAD) is not the reason: pieces of up to 20 s go to the model whole, and for some of them the model writes nothing at all, depending on where the piece begins. No setting avoids that (segment length 8 to 30 s, pauses, overlap, VAD thresholds, beam width, loudness: each only moved the places). Two things help:
+
+1. **Second try** (`native/tinyasr-cli`): every place between two words with at least 0.9 s of speech is recognized again on its own, greedily. Words are taken over only if there are at least four and they keep their distance to the neighbours. The text of the first run stays as it is.
+2. **Detection** (`transcription/SpeechGaps.kt`), the same for every recognizer: between two words, before the first and after the last it looks for at least 1.5 s of speech. Speech is what the recognizer's voice detection hears. Where that hears little, or a recognizer has none (Whisper), it is sound at most 12 dB below the recognized words that is voiced (rules out wind and noise) and changes as quickly as syllables (rules out music). Sound more than 2 s apart is looked at one by one. Nothing is reported where a recognizer gives text without word times.
+
+With the synthetic voice of `.github/smoke` (2:38 min, 386 words):
+
+| | before | after |
+|---|---|---|
+| Missing words | 143 | 74 |
+| Speech without text | 55 s in 6 places | 22 s in 4 places |
+| Longest places | 21 s, 17 s, 8 s | 9 s, 7 s |
+
+- All of these places are reported. Without the voice detection, as with Whisper, all but the one in the first three seconds.
+- Made-up silence, wind, noise, music, a beat, a ringtone, breathing and coughing are not reported. Several seconds of laughter are: they sound too much like speech.
+- The limit of 1.5 s lets pauses, breathing and dragged word ends pass. Single words that are missing stay unnoticed.
+- Whisper spreads its word times over a segment, so something left out in the middle of a sentence can stay unnoticed.
+
+`SpeechGaps.isMuch` decides when the result says it first: 10 s or a tenth of the recording. Gaps are stored with the result in `state.json` (`gaps`, missing in older files).
 
 Glass: `Modifier.glassSource` records the scrolling content into a `GraphicsLayer`; `GlassPane` lays the opaque background color, draws that layer again with a `BlurEffect`, clipped to its shape, and adds a tint and a hairline. On Android < 12 the blurred layer is left out.
 

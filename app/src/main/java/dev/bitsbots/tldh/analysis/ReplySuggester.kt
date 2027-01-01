@@ -1,6 +1,8 @@
 package dev.bitsbots.tldh.analysis
 
 import dev.bitsbots.tldh.transcription.ConfidenceLevel
+import dev.bitsbots.tldh.transcription.SpeechGap
+import dev.bitsbots.tldh.ui.UiText
 import java.util.Locale
 
 enum class ReplyIntent(val label: String) {
@@ -151,7 +153,7 @@ object ReplySuggester {
 
 /** A copy-ready note of the voice note's content, for pasting into a chat or notes app. */
 object NoteFormatter {
-    fun format(analysis: TranscriptAnalysis, recordedLabel: String): String = buildString {
+    fun format(analysis: TranscriptAnalysis, recordedLabel: String, gaps: List<SpeechGap> = emptyList()): String = buildString {
         appendLine("Notiz aus Sprachnachricht ($recordedLabel)")
         appendLine()
         appendLine(analysis.tldr)
@@ -163,6 +165,11 @@ object NoteFormatter {
             appendLine()
             appendLine("$title:")
             items.forEach { appendLine("• $it") }
+        }
+        if (gaps.isNotEmpty()) {
+            appendLine()
+            appendLine("Nicht verstanden:")
+            gaps.forEach { appendLine("• ${UiText.timeRange(it)}") }
         }
     }.trimEnd()
 

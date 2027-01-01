@@ -32,7 +32,7 @@ There is no analytics, telemetry, account system or cloud audio processing.
 
 ## Job data (one voice note)
 
-A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, the recognition used, transcript with word times and confidences, technical details). TinyASR reads the working copy directly and writes no files.
+A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, the recognition used, transcript with word times and confidences, the times at which speech was not understood, technical details). TinyASR reads the working copy directly and writes no files.
 
 - The original audio is only read. It is never copied in full to a shared location, never modified and never deleted by tl;dh. This holds for files from a messenger's media folder too; tl;dh has no permission to write there.
 - Nothing is sent anywhere. The job is processed on the device only.

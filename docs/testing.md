@@ -8,6 +8,9 @@
 - `ui/TldhAppTest` opens the real activity: back gesture, setup, failure and result screens of a restored voice note.
 - `job/*Test` cover the stored state, recovery decisions and the deletion guard. The symbolic-link tests are skipped on Windows without Developer Mode; in CI they must run and fail otherwise.
 - `engine/QuickRecognitionTest` does the same for "Schnell" (TinyASR): new and existing installations, the recognition stored with a job, cut-off output, cancelling, files of a dead run.
+- `transcription/SpeechGapsTest` and `engine/MissingSpeechTest`: speech without words at the start, in the middle and at the end, silence, wind, music and laughter, storing and restoring. All sounds are made up in `TestSounds`.
+- `audio/SnippetPlayerTest` compares what is played with the part of the recording that was asked for.
+- `cargo test` in a copy of `native/tinyasr-cli` next to the TinyASR sources (see `scripts/build-tinyasr-android.sh`) covers the choice of places for the second try. CI does not run it.
 - `transcription/RecognitionModelStoreTest` downloads from an HTTP server inside the test: wrong checksums before and after unpacking, interruption, cancelling, no space, and which model is used after an update.
 - The fake whisper-cli and tinyasr-cli are one shell script, and on Windows a small program built from `FakeWhisper.cs` with the C# compiler that comes with Windows.
 - `scripts/check-tinyasr-in-apk.py <apk>` checks the real `libtinyasr_cli.so` in an APK (arm64-v8a only, 16 KB pages); CI runs it on the debug APK.
@@ -44,6 +47,17 @@ With the debug build (`PKG=dev.bitsbots.tldh.debug`):
 4. Listen to single words at the start, in the middle and at the end of a note of several minutes: the word is in the snippet.
 5. Share a note with times of day, durations and amounts: unsure ones are marked under "Stellen prüfen", "Termine & Zahlen" and in the transcript.
 6. Crash the app (see above) while a long note is recognized with "Schnell", reopen: it continues with TinyASR ("Technische Details").
+
+## Manual test: speech that was not understood
+
+Use `.github/smoke/e2e-audio.ogg` (a synthetic voice, 2:38 min) with "Schnell".
+
+1. Above "Kurz gesagt" it says "Nicht alles verstanden: Etwa … fehlen."
+2. "Stellen prüfen" begins with "Nicht verstanden" and the length of each place. Playing one starts and ends with the speech that is missing.
+3. In the transcript, the rows "… nicht verstanden · anhören" stand between the right words. Tapping plays exactly that part, also a long one, and a second tap stops it.
+4. "Alles kopieren" and "Als Notiz kopieren" name the places.
+5. Crash the app on the result, reopen: the places are still there.
+6. Share a normal voice note with pauses and, if possible, one with music or wind: pauses are not reported.
 
 ## Updater smoke tests
 

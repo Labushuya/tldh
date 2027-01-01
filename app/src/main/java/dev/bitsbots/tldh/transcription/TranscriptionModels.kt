@@ -21,7 +21,11 @@ data class TranscriptionOutcome(
     val pcmFile: File? = null,
     val sampleRate: Int = 16_000,
     /** Speed, cores and clock per display/app state while whisper ran, for the technical details. */
-    val performance: List<String> = emptyList()
+    val performance: List<String> = emptyList(),
+    /** Where somebody speaks but no words were recognized, in order. */
+    val gaps: List<SpeechGap> = emptyList(),
+    /** So much is missing that the result says so first, see [SpeechGaps.isMuch]. */
+    val muchMissing: Boolean = false
 ) {
     val hasTranscript: Boolean = status == TranscriptionStatus.COMPLETED && !transcript.isNullOrBlank()
     val uncertainWords: List<TranscriptWord> get() = words.filter { it.confidence != ConfidenceLevel.SICHER }

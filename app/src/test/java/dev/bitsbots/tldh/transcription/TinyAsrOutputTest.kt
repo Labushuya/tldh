@@ -43,6 +43,28 @@ class TinyAsrOutputTest {
     }
 
     @Test
+    fun wordsOfTheSecondTryGoWhereTheyWereLeftOut() {
+        fun piece(position: Int, vararg words: Pair<String, Int>) = """{"type":"words","position":$position.00,"words":[${list(*words)}]}"""
+        fun found(vararg words: Pair<String, Int>) = """{"type":"found","words":[${list(*words)}]}"""
+        val output = TinyAsrOutput()
+        listOf(piece(20, "Hallo" to 3, "Jonas." to 4), piece(40, "Bis" to 30, "morgen." to 31)).forEach { output.accept(it) }
+        // Not the newest text, so the live text leaves it out.
+        listOf(found("Hey," to 0, "na?" to 1), found("Kommst" to 20, "du?" to 21), found("Ciao!" to 35), done).forEach { assertNull(output.accept(it)) }
+        assertEquals("Hey, na? Hallo Jonas. Kommst du? Bis morgen. Ciao!", output.result().joinToString(" ") { it.text })
+    }
+
+    private fun list(vararg words: Pair<String, Int>) =
+        words.joinToString(",") { (text, second) -> """{"text":"$text","start":$second.00,"end":$second.50,"p":0.9}""" }
+
+    @Test
+    fun readsWhereTheVoiceDetectionHearsSpeech() {
+        assertNull(parse(done).speech())
+        assertEquals(emptyList<TimeSpan>(), parse("""{"type":"speech","sections":[]}""", done).speech())
+        assertEquals(listOf(TimeSpan(320, 2_750), TimeSpan(61_000, 62_100)), parse("""{"type":"speech","sections":[[0.32,2.75],[61.00,62.10]]}""", done).speech())
+        assertThrows(RecognizerOutputException::class.java) { parse("""{"type":"speech","sections":[[0.32]]}""", done).result() }
+    }
+
+    @Test
     fun noSpeechIsAnEmptyResult() {
         assertEquals(emptyList<TranscriptWord>(), parse(done).result())
     }

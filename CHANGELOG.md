@@ -8,6 +8,8 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ### Added
 - "Schnell": a second recognition, [TinyASR](https://github.com/dkaraush/tinyasr). It is the default for new installations, and the setup loads only its model (34 MB). A voice note of almost 5 minutes took 6 to 12 seconds on three test phones. Word times, listening to a word, marks for uncertain words and the technical details work as with Whisper.
+- Speech without text is no longer silent. Where somebody speaks but no words were recognized, the transcript shows "0:42–1:03 nicht verstanden · anhören"; tapping plays exactly that part. These places come first under "Stellen prüfen", are named in copied text, and if 10 seconds or a tenth of the recording are missing, the result says so above the summary. This works with every recognition; with Whisper, shorter omissions can stay unnoticed.
+- "Schnell" tries places it left out a second time. With the synthetic test voice that recovered half of the missing words; the rest of the text stays as it was.
 - If Whisper is already set up, nothing is loaded or deleted by the update and your recognition stays in use. The start screen offers "Schnell" until you load it or tap "Nicht jetzt". In the settings, models you no longer use can be deleted without touching the one in use.
 - An open voice note remembers its recognition and continues with it after a restart. If that model was deleted in the meantime, the setup asks instead of showing an error.
 - Uncertain dates, times and amounts are marked under "Termine & Zahlen" too, and say "(unsicher erkannt)" in copied notes. Suggested replies leave an uncertain time out instead of confirming it.
@@ -19,6 +21,7 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 - On Android 13 and newer, Android no longer saves a picture of tl;dh for the recents overview (`setRecentsScreenshotEnabled(false)`). If you open the overview straight from a result, Android still shows the open app live, and older versions show a picture as before. Screenshots stay possible.
 
 ### Changed
+- Sentences, dates and amounts are never joined across a place where speech is missing; "…" shows where a sentence is cut off.
 - "Stellen prüfen" lists times, numbers and negations before conditions and must/can, recognizes durations ("halbe Stunde", "anderthalb", "Minuten") and can show all places instead of the first six.
 - Model downloads name the reason in plain words if something goes wrong (no connection, too little storage, damaged file) and check the free storage first. Cancelling also works while the connection hangs.
 - The start screen shows the chosen mode ("Ausgewogen · bereit") instead of the model name.

@@ -20,6 +20,7 @@ import dev.bitsbots.tldh.audio.AudioFormat
 import dev.bitsbots.tldh.audio.AudioMetadata
 import dev.bitsbots.tldh.audio.AudioValidation
 import dev.bitsbots.tldh.summarization.RuleBasedSummaryEngine
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.TranscriptionStatus
@@ -110,7 +111,10 @@ class ResultScreenStressTest {
             message = "Lokal transkribiert.",
             elapsedMs = 61_000L,
             modelName = "Whisper small",
-            words = transcriptWords
+            words = transcriptWords,
+            // Every 45 words, a row of its own.
+            gaps = transcriptWords.chunked(45) { SpeechGap(it.last().startMs!! + 10, it.last().endMs!!) },
+            muchMissing = true
         )
         val metadata = AudioMetadata(
             uriString = "content://test/voice.opus",

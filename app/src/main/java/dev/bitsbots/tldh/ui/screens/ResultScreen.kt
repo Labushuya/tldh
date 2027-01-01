@@ -60,8 +60,10 @@ import dev.bitsbots.tldh.analysis.ReplyTone
 import dev.bitsbots.tldh.audio.SnippetPlayer
 import dev.bitsbots.tldh.summarization.AudioSummary
 import dev.bitsbots.tldh.transcription.ConfidenceLevel
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
+import dev.bitsbots.tldh.transcription.wordsBefore
 import dev.bitsbots.tldh.ui.TldhUiState
 import dev.bitsbots.tldh.ui.UiText
 import dev.bitsbots.tldh.ui.components.GhostButton
@@ -91,14 +93,18 @@ import dev.bitsbots.tldh.ui.theme.TldhMotion
 import dev.bitsbots.tldh.ui.theme.TldhShapes
 import dev.bitsbots.tldh.ui.theme.TldhType
 import dev.bitsbots.tldh.ui.theme.tabular
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private data class PlayingSnippet(val key: String, val label: String, val startMs: Long)
+private data class PlayingSnippet(val key: String, val label: String)
 
 private const val MAX_CHECKS_SHOWN = 6
 private const val COLLAPSED_WORDS = 60
+
+/** Around a single word: what was said before and after it. */
+private const val WORD_CONTEXT_MS = 600L
 private const val NO_PLAYBACK = "Anhören geht nicht: Die Audiokopie fehlt oder ist beschädigt."
 
 @Composable
@@ -134,24 +140,35 @@ fun ResultScreen(
         playing = null
     }
 
-    fun play(key: String, word: TranscriptWord) {
+    fun play(key: String, label: String, startMs: Long, endMs: Long, contextMs: Long) {
         if (playing?.key == key) {
             stop()
             return
         }
         val pcm = transcription.pcmFile ?: return
-        val start = word.startMs ?: return
-        val end = word.endMs ?: return
         playJob?.cancel()
         playing = null
         playJob = scope.launch {
-            val started = runCatching { player.play(pcm, transcription.sampleRate, start, end) }.isSuccess
-            if (!started) return@launch
-            playing = PlayingSnippet(key, cleanWord(word.text), start)
-            delay((end - start + 1200L).coerceIn(600L, 8000L))
+            try {
+                player.play(pcm, transcription.sampleRate, startMs, endMs, contextMs) { playing = PlayingSnippet(key, label) }
+            } catch (cancelled: CancellationException) {
+                // Another snippet may be playing by now.
+                throw cancelled
+            } catch (_: Exception) {
+                player.stop()
+            }
             playing = null
         }
     }
+
+    fun playWord(key: String, word: TranscriptWord) {
+        val start = word.startMs ?: return
+        val end = word.endMs ?: return
+        play(key, "„${cleanWord(word.text)}“ · ${UiText.timestamp(start)}", start, end, WORD_CONTEXT_MS)
+    }
+
+    /** Exactly the part that has no text. */
+    fun playGap(gap: SpeechGap) = play(gapKey(gap), UiText.timeRange(gap), gap.startMs, gap.endMs, contextMs = 0)
 
     fun copy(key: String, text: String) {
         context.copyToClipboard(text)
@@ -171,7 +188,7 @@ fun ResultScreen(
                 RoundIconButton(
                     icon = if (copied == "all") TldhIcons.Check else TldhIcons.Copy,
                     contentDescription = if (copied == "all") "Alles kopiert" else "Alles kopieren",
-                    onClick = { copy("all", formatSummary(summary)) },
+                    onClick = { copy("all", formatSummary(summary, transcription)) },
                     tint = if (copied == "all") TldhColors.Success else TldhColors.TextMuted,
                     iconSize = 22.dp
                 )
@@ -193,13 +210,18 @@ fun ResultScreen(
             modifier = Modifier.padding(top = 20.dp),
             verticalArrangement = Arrangement.spacedBy(32.dp)
         ) {
-            TldrSection(summary, markUncertain)
-            if (transcription.words.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                if (transcription.muchMissing) MissingHint(transcription)
+                TldrSection(summary, markUncertain)
+            }
+            if (transcription.words.isNotEmpty() || transcription.gaps.isNotEmpty()) {
                 ChecksSection(
                     checks = summary.checks,
+                    gaps = transcription.gaps,
                     canPlay = canPlay,
                     playingKey = playing?.key,
-                    onPlay = { check -> play("check-${check.wordIndex}", check.word) }
+                    onPlay = { check -> playWord("check-${check.wordIndex}", check.word) },
+                    onPlayGap = ::playGap
                 )
             }
             KeyPointsSection(summary)
@@ -219,7 +241,9 @@ fun ResultScreen(
                     transcription = transcription,
                     markUncertain = markUncertain,
                     canPlay = canPlay,
-                    onWordTap = { index, word -> play("word-$index", word) }
+                    playingKey = playing?.key,
+                    onWordTap = { index, word -> playWord("word-$index", word) },
+                    onPlayGap = ::playGap
                 )
             }
         }
@@ -263,6 +287,15 @@ fun ResultScreen(
     }
 }
 
+/** First of all when a lot of speech has no text: the summary below is built from what is left. */
+@Composable
+private fun MissingHint(transcription: TranscriptionOutcome) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+        Icon(TldhIcons.Warning, contentDescription = null, tint = TldhColors.Danger, modifier = Modifier.size(20.dp))
+        Text(UiText.missingHint(transcription.gaps, transcription.hasTranscript), style = TldhType.Small, modifier = Modifier.weight(1f))
+    }
+}
+
 @Composable
 private fun TldrSection(summary: AudioSummary, markUncertain: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -282,14 +315,23 @@ private fun TldrSection(summary: AudioSummary, markUncertain: Boolean) {
 }
 
 /**
- * Meaning-critical words (negations, times, numbers, conditions, modal verbs) that were recognized with
- * low confidence, each with a button to hear that moment. The most important ones come first.
+ * What to check by ear, each with a button to hear that moment: first speech without any text, then
+ * meaning-critical words (negations, times, numbers, conditions, modal verbs) that were recognized with low
+ * confidence, the most important ones first.
  */
 @Composable
-private fun ChecksSection(checks: List<CriticalFinding>, canPlay: Boolean, playingKey: String?, onPlay: (CriticalFinding) -> Unit) {
+private fun ChecksSection(
+    checks: List<CriticalFinding>,
+    gaps: List<SpeechGap>,
+    canPlay: Boolean,
+    playingKey: String?,
+    onPlay: (CriticalFinding) -> Unit,
+    onPlayGap: (SpeechGap) -> Unit
+) {
     var showAll by rememberSaveable { mutableStateOf(false) }
+    val count = gaps.size + checks.size
     Group {
-        if (checks.isEmpty()) {
+        if (count == 0) {
             IconRow(
                 icon = TldhIcons.Check,
                 iconTint = TldhColors.Success,
@@ -306,28 +348,56 @@ private fun ChecksSection(checks: List<CriticalFinding>, canPlay: Boolean, playi
                 Icon(TldhIcons.Warning, contentDescription = null, tint = TldhColors.Unsure, modifier = Modifier.padding(top = 1.dp).size(22.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        if (checks.size == 1) "1 Stelle prüfen" else "${checks.size} Stellen prüfen",
+                        if (count == 1) "1 Stelle prüfen" else "$count Stellen prüfen",
                         style = TldhType.BodyStrong,
                         modifier = Modifier.semantics { heading() }
                     )
-                    Text("Diese Wörter können die Aussage ändern und sind unsicher erkannt.", style = TldhType.Small, color = TldhColors.TextMuted)
+                    val reason = when {
+                        gaps.isEmpty() -> "Diese Wörter können die Aussage ändern und sind unsicher erkannt."
+                        checks.isEmpty() -> "Hier wird gesprochen, aber der Text fehlt."
+                        else -> "Hier fehlt Text, oder ein wichtiges Wort ist unsicher erkannt."
+                    }
+                    Text(reason, style = TldhType.Small, color = TldhColors.TextMuted)
                     if (!canPlay) Text(NO_PLAYBACK, style = TldhType.Small, color = TldhColors.TextMuted)
                 }
             }
-            (if (showAll) checks else checks.take(MAX_CHECKS_SHOWN)).forEach { check ->
+            val shown = if (showAll) count else MAX_CHECKS_SHOWN
+            gaps.take(shown).forEach { gap ->
+                GroupDivider(inset = 20.dp)
+                GapCheckRow(gap, canPlay, playing = playingKey == gapKey(gap), onPlay = { onPlayGap(gap) })
+            }
+            checks.take((shown - gaps.size).coerceAtLeast(0)).forEach { check ->
                 GroupDivider(inset = 20.dp)
                 CheckRow(check, canPlay, playing = playingKey == "check-${check.wordIndex}", onPlay = { onPlay(check) })
             }
-            if (checks.size > MAX_CHECKS_SHOWN && !showAll) {
+            if (count > MAX_CHECKS_SHOWN && !showAll) {
                 GroupDivider(inset = 20.dp)
                 GhostButton(
-                    text = "Alle ${checks.size} Stellen anzeigen",
+                    text = "Alle $count Stellen anzeigen",
                     onClick = { showAll = true },
                     contentColor = TldhColors.Text,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun GapCheckRow(gap: SpeechGap, canPlay: Boolean, playing: Boolean, onPlay: () -> Unit) {
+    Row(
+        modifier = Modifier.padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Nicht verstanden", style = TldhType.BodyStrong)
+                Pill(text = UiText.gapLength(gap.durationMs), color = TldhColors.Danger)
+            }
+            Text(UiText.timeRange(gap), style = TldhType.Small.tabular(), color = TldhColors.TextMuted)
+        }
+        if (canPlay) PlayButton(time = UiText.timestamp(gap.startMs), playing = playing, onClick = onPlay)
     }
 }
 
@@ -529,7 +599,7 @@ private fun ReplyButton(text: String, copied: Boolean, onClick: () -> Unit) {
 
 /**
  * The transcript with uncertain words marked twice (tint plus dotted or wavy underline). Tapping
- * a marked word plays the moment around it.
+ * a marked word plays the moment around it. Speech without text has a row of its own between the words.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -538,7 +608,9 @@ private fun TranscriptSection(
     transcription: TranscriptionOutcome,
     markUncertain: Boolean,
     canPlay: Boolean,
-    onWordTap: (Int, TranscriptWord) -> Unit
+    playingKey: String?,
+    onWordTap: (Int, TranscriptWord) -> Unit,
+    onPlayGap: (SpeechGap) -> Unit
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val words = transcription.words
@@ -566,19 +638,27 @@ private fun TranscriptSection(
         val showAll = expanded || !collapsible
         val sizeModifier = if (reduced) Modifier else Modifier.animateContentSize(tween(TldhMotion.MOVE_MS, easing = TldhMotion.Enter))
         // Built once per transcript/state, not on every recomposition of the result screen.
-        val rendered = remember(transcript, words, markUncertain, showAll) {
-            renderTranscript(transcript, words, markUncertain, showAll)
+        val blocks = remember(transcript, words, transcription.gaps, markUncertain, showAll) {
+            renderTranscript(transcript, words, transcription.gaps, markUncertain, showAll)
         }
-        val marks = rendered.marks
-        MarkedText(
-            text = rendered.text,
-            marks = marks,
-            style = TldhType.Transcript,
-            maxLines = if (showAll || words.isNotEmpty()) Int.MAX_VALUE else 4,
+        Column(
             // animateContentSize clips; the underline of the last line needs a little room below the text.
             modifier = sizeModifier.padding(bottom = 2.dp),
-            onMarkTap = if (canPlay) { mark -> words.getOrNull(mark.tag)?.let { onWordTap(mark.tag, it) } } else null
-        )
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            blocks.forEach { block ->
+                when (block) {
+                    is TranscriptBlock.Gap -> GapRow(block.gap, canPlay, playing = playingKey == gapKey(block.gap), onPlay = { onPlayGap(block.gap) })
+                    is TranscriptBlock.Words -> MarkedText(
+                        text = block.text,
+                        marks = block.marks,
+                        style = TldhType.Transcript,
+                        maxLines = if (showAll || words.isNotEmpty()) Int.MAX_VALUE else 4,
+                        onMarkTap = if (canPlay) { mark -> words.getOrNull(mark.tag)?.let { onWordTap(mark.tag, it) } } else null
+                    )
+                }
+            }
+        }
         val hasUncertain = remember(words) { words.any { it.confidence != ConfidenceLevel.SICHER } }
         if (markUncertain && hasUncertain) {
             FlowRow(
@@ -589,37 +669,85 @@ private fun TranscriptSection(
                 LegendItem(word = "wellig", meaning = "sehr unsicher", style = MarkStyle.Wavy)
                 Text(if (canPlay) "Antippen spielt die Stelle ab" else NO_PLAYBACK, style = TldhType.Caption, color = TldhColors.TextMuted)
             }
-        } else if (words.isNotEmpty() && markUncertain) {
+        } else if (words.isNotEmpty() && markUncertain && transcription.gaps.isEmpty()) {
             Text("Alle Wörter wurden sicher erkannt.", style = TldhType.Caption, color = TldhColors.TextMuted)
         }
     }
 }
 
-private class RenderedTranscript(val text: AnnotatedString, val marks: List<TextMark>)
-
-/**
- * The transcript as plain text plus marks: MarkedText draws tint and underline for uncertain words
- * and handles taps. Collapsed, only the first words are laid out at all.
- */
-private fun renderTranscript(transcript: String, words: List<TranscriptWord>, markUncertain: Boolean, showAll: Boolean): RenderedTranscript {
-    if (words.isEmpty()) return RenderedTranscript(AnnotatedString(transcript), emptyList())
-    val shown = if (showAll) words else words.take(COLLAPSED_WORDS)
-    val marks = ArrayList<TextMark>()
-    val text = buildAnnotatedString {
-        shown.forEachIndexed { index, word ->
-            if (index > 0) append(' ')
-            val style = if (!markUncertain) {
-                null
-            } else {
-                markStyle(word.confidence)
-            }
-            val start = length
-            append(word.text)
-            if (style != null) marks += TextMark(start, length, style, tag = index)
-        }
-        if (shown.size < words.size) append(" …")
+/** "0:42–1:03 nicht verstanden · anhören", in the place where the text is missing. Tapping plays exactly that part. */
+@Composable
+private fun GapRow(gap: SpeechGap, canPlay: Boolean, playing: Boolean, onPlay: () -> Unit) {
+    val click = if (canPlay) {
+        Modifier.clickable(role = Role.Button, onClickLabel = if (playing) "Wiedergabe stoppen" else "Stelle abspielen", onClick = onPlay)
+    } else {
+        Modifier
     }
-    return RenderedTranscript(text, marks)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(TldhShapes.Inner)
+            .background(TldhColors.Danger.copy(alpha = 0.14f))
+            .then(click)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        when {
+            playing -> EqualizerBars(color = TldhColors.Danger)
+            canPlay -> Icon(TldhIcons.Play, contentDescription = null, tint = TldhColors.Danger, modifier = Modifier.size(14.dp))
+            else -> Icon(TldhIcons.Warning, contentDescription = null, tint = TldhColors.Danger, modifier = Modifier.size(16.dp))
+        }
+        val action = if (!canPlay) "" else if (playing) " · stoppen" else " · anhören"
+        Text("${UiText.timeRange(gap)} nicht verstanden$action", style = TldhType.Label.tabular(), modifier = Modifier.weight(1f))
+    }
+}
+
+private fun gapKey(gap: SpeechGap): String = "gap-${gap.startMs}"
+
+private sealed interface TranscriptBlock {
+    /** Plain text plus marks: MarkedText draws tint and underline for uncertain words and handles taps. */
+    class Words(val text: AnnotatedString, val marks: List<TextMark>) : TranscriptBlock
+    class Gap(val gap: SpeechGap) : TranscriptBlock
+}
+
+/** The transcript, divided where speech has no text. Collapsed, only the first words are laid out at all. */
+private fun renderTranscript(
+    transcript: String,
+    words: List<TranscriptWord>,
+    gaps: List<SpeechGap>,
+    markUncertain: Boolean,
+    showAll: Boolean
+): List<TranscriptBlock> {
+    if (words.isEmpty()) return listOf(TranscriptBlock.Words(AnnotatedString(transcript), emptyList()))
+    val end = if (showAll) words.size else minOf(words.size, COLLAPSED_WORDS)
+    val blocks = mutableListOf<TranscriptBlock>()
+    var next = 0
+
+    fun addWordsUpTo(index: Int) {
+        if (index <= next) return
+        val marks = ArrayList<TextMark>()
+        val text = buildAnnotatedString {
+            for (i in next until index) {
+                if (i > next) append(' ')
+                val style = if (markUncertain) markStyle(words[i].confidence) else null
+                val start = length
+                append(words[i].text)
+                if (style != null) marks += TextMark(start, length, style, tag = i)
+            }
+            if (index == end && end < words.size) append(" …")
+        }
+        blocks += TranscriptBlock.Words(text, marks)
+        next = index
+    }
+
+    gaps.map { it to it.wordsBefore(words) }.filter { (_, place) -> showAll || place < end }.forEach { (gap, place) ->
+        addWordsUpTo(place)
+        blocks += TranscriptBlock.Gap(gap)
+    }
+    addWordsUpTo(end)
+    return blocks
 }
 
 @Composable
@@ -654,7 +782,7 @@ private fun SnippetPane(playing: PlayingSnippet?, glass: GlassState, onStop: () 
             ) {
                 EqualizerBars(color = TldhColors.Glow)
                 Text(
-                    shown?.let { "„${it.label}“ · ${UiText.timestamp(it.startMs)}" } ?: "",
+                    shown?.label.orEmpty(),
                     style = TldhType.Label.tabular()
                 )
                 RoundIconButton(icon = TldhIcons.Stop, contentDescription = "Wiedergabe stoppen", onClick = onStop, iconSize = 18.dp)
@@ -671,11 +799,20 @@ private fun markStyle(confidence: ConfidenceLevel): MarkStyle? = when (confidenc
 
 private fun cleanWord(text: String): String = text.trim().trimEnd(',', '.', '!', '?', ';', ':').trim('„', '“', '"')
 
-private fun formatSummary(summary: AudioSummary): String = buildString {
+private fun formatSummary(summary: AudioSummary, transcription: TranscriptionOutcome): String = buildString {
     appendLine("tl;dh · Long story, short.")
     appendLine()
+    if (transcription.muchMissing) {
+        appendLine(UiText.missingHint(transcription.gaps, transcription.hasTranscript))
+        appendLine()
+    }
     appendLine("Kurz gesagt")
     appendLine(summary.tldr)
+    if (transcription.gaps.isNotEmpty()) {
+        appendLine()
+        appendLine("Nicht verstanden")
+        transcription.gaps.forEach { appendLine("- ${UiText.timeRange(it)}") }
+    }
     if (summary.checks.isNotEmpty()) {
         appendLine()
         appendLine("Prüfen (unsicher erkannt)")
@@ -693,6 +830,6 @@ private fun formatSummary(summary: AudioSummary): String = buildString {
     summary.transcript?.let {
         appendLine()
         appendLine("Transkript")
-        appendLine(it)
+        appendLine(UiText.transcriptWithGaps(it, transcription.words, transcription.gaps))
     }
 }

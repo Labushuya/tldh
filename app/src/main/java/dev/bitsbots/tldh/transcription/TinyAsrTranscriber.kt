@@ -41,7 +41,8 @@ class TinyAsrTranscriber(override val executable: File) : SpeechRecognizer {
         RecognitionResult(
             transcript = words.joinToString(" ") { it.text },
             words = words,
-            elapsedMs = System.currentTimeMillis() - started
+            elapsedMs = System.currentTimeMillis() - started,
+            speech = output.speech()
         )
     }
 }
@@ -51,6 +52,7 @@ internal class TinyAsrOutput {
     class Piece(val text: String, val positionMs: Long)
 
     private val words = mutableListOf<TranscriptWord>()
+    private var speech: List<TimeSpan>? = null
     private var damaged = false
     private var done = false
 
@@ -63,11 +65,25 @@ internal class TinyAsrOutput {
             when (json.getString("type")) {
                 "done" -> null.also { done = true }
                 "words" -> {
-                    val array = json.getJSONArray("words")
-                    val piece = List(array.length()) { word(array.getJSONObject(it)) }.filter { it.text.isNotEmpty() }
+                    val piece = words(json)
                     val position = milliseconds(json, "position") ?: 0L
                     words += piece
                     Piece(piece.joinToString(" ") { it.text }, position)
+                }
+                // Left out at first and found in a second try: these belong between words already read.
+                "found" -> {
+                    val found = words(json)
+                    val start = found.firstNotNullOfOrNull { it.startMs } ?: 0L
+                    val place = words.indexOfFirst { (it.startMs ?: -1L) >= start }.takeIf { it >= 0 } ?: words.size
+                    words.addAll(place, found)
+                    null
+                }
+                "speech" -> {
+                    val array = json.getJSONArray("sections")
+                    speech = List(array.length()) { i ->
+                        array.getJSONArray(i).let { TimeSpan(Math.round(it.getDouble(0) * 1000), Math.round(it.getDouble(1) * 1000)) }
+                    }
+                    null
                 }
                 else -> null
             }
@@ -83,6 +99,14 @@ internal class TinyAsrOutput {
     fun result(): List<TranscriptWord> {
         if (!done || damaged) throw RecognizerOutputException("Die Ausgabe der Erkennung ist unvollständig.")
         return words.toList()
+    }
+
+    @Synchronized
+    fun speech(): List<TimeSpan>? = speech
+
+    private fun words(json: JSONObject): List<TranscriptWord> {
+        val array = json.getJSONArray("words")
+        return List(array.length()) { word(array.getJSONObject(it)) }.filter { it.text.isNotEmpty() }
     }
 
     private fun word(json: JSONObject) = TranscriptWord(

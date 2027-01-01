@@ -1,7 +1,9 @@
 package dev.bitsbots.tldh.analysis
 
 import dev.bitsbots.tldh.transcription.ConfidenceLevel
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
+import dev.bitsbots.tldh.transcription.wordsBefore
 import java.util.Locale
 import kotlin.math.sqrt
 
@@ -55,9 +57,10 @@ object TranscriptAnalyzer {
         "wochen", "woche", "monate", "monat", "jahre", "jahr", "mal", "abend", "abends", "früh", "morgen", "mittag"
     )
 
-    fun analyze(words: List<TranscriptWord>): TranscriptAnalysis {
+    /** [gaps]: speech the recognition left out; nothing is joined across it. */
+    fun analyze(words: List<TranscriptWord>, gaps: List<SpeechGap> = emptyList()): TranscriptAnalysis {
         if (words.isEmpty()) return TranscriptAnalysis("", emptyList(), emptyList(), emptyList(), emptyList())
-        val sentences = SentenceSplitter.split(words)
+        val sentences = SentenceSplitter.split(words, gaps)
         val findings = CriticalWordDetector.findAll(words, sentences)
 
         val questions = mutableListOf<String>()
@@ -71,7 +74,7 @@ object TranscriptAnalyzer {
             }
         }
 
-        val phrases = dateAndNumberPhrases(words, findings)
+        val phrases = dateAndNumberPhrases(words, findings, gaps)
         return TranscriptAnalysis(
             tldr = tldr(sentences, words, findings),
             questions = questions.distinct().take(3),
@@ -137,7 +140,13 @@ object TranscriptAnalyzer {
      * Grows each time/number word into a short phrase such as "am Samstag um 17 Uhr" or "20 Euro", with
      * the confidence of its least sure word.
      */
-    private fun dateAndNumberPhrases(words: List<TranscriptWord>, findings: List<CriticalFinding>): Map<String, ConfidenceLevel> {
+    private fun dateAndNumberPhrases(
+        words: List<TranscriptWord>,
+        findings: List<CriticalFinding>,
+        gaps: List<SpeechGap>
+    ): Map<String, ConfidenceLevel> {
+        val cuts = gaps.map { it.wordsBefore(words) }.toSet()
+        fun isLast(i: Int) = endsSentence(words[i].text) || i + 1 in cuts
         val anchors = findings.filter { it.category == CriticalCategory.ZEIT || it.category == CriticalCategory.ZAHL }.map { it.wordIndex }.toSet()
         fun token(i: Int) = Tokens.normalize(words[i].text)
         val phrases = linkedMapOf<String, ConfidenceLevel>()
@@ -149,14 +158,14 @@ object TranscriptAnalyzer {
                 continue
             }
             var start = index
-            while (start - 1 > previousEnd && !endsSentence(words[start - 1].text) && token(start - 1) in phraseLeft) start--
+            while (start - 1 > previousEnd && !isLast(start - 1) && token(start - 1) in phraseLeft) start--
             var end = index
-            while (end < words.lastIndex && !endsSentence(words[end].text)) {
+            while (end < words.lastIndex && !isLast(end)) {
                 val next = end + 1
                 end = when {
                     next in anchors || token(next) in phraseRight -> next
                     // Bridge "Samstag um 17": a preposition followed by another time/number word.
-                    token(next) in phraseLeft && next + 1 in anchors && !endsSentence(words[next].text) -> next + 1
+                    token(next) in phraseLeft && next + 1 in anchors && !isLast(next) -> next + 1
                     else -> break
                 }
             }

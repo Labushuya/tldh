@@ -38,7 +38,9 @@ data class RecognitionResult(
     /** Empty if there was no speech. */
     val transcript: String,
     val words: List<TranscriptWord>,
-    val elapsedMs: Long
+    val elapsedMs: Long,
+    /** Where the recognizer's own voice detection hears speech; null if it has none. See [SpeechGaps]. */
+    val speech: List<TimeSpan>? = null
 )
 
 /**

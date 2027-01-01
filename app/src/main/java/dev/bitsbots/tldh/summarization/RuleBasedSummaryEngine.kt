@@ -25,7 +25,7 @@ class RuleBasedSummaryEngine {
         val durationText = AudioIngestPolicy.formatDuration(metadata.durationMs)
         val transcript = transcription.transcript?.trim()?.takeIf { it.isNotBlank() }
         val analysis = when {
-            transcription.words.isNotEmpty() -> TranscriptAnalyzer.analyze(transcription.words)
+            transcription.words.isNotEmpty() -> TranscriptAnalyzer.analyze(transcription.words, transcription.gaps)
             transcript != null -> TranscriptAnalyzer.analyze(transcript)
             else -> null
         }
@@ -44,6 +44,10 @@ class RuleBasedSummaryEngine {
             "Transkription: ${transcription.engine}${transcription.modelName?.let { " · $it" } ?: ""}; ${transcription.status}" +
                 (transcription.elapsedMs?.let { "; %.1f s".format(java.util.Locale.GERMANY, it / 1000.0) } ?: ""),
             "Wörter: ${transcription.words.size}, davon unsicher: ${transcription.uncertainWords.size}"
+        ) + listOfNotNull(
+            transcription.gaps.takeIf { it.isNotEmpty() }?.let { gaps ->
+                "Gesprochen, aber ohne Text: ${gaps.size} (zusammen ${(gaps.sumOf { it.durationMs } + 500) / 1000} s)"
+            }
         ) + transcription.performance
 
         return AudioSummary(
@@ -55,7 +59,7 @@ class RuleBasedSummaryEngine {
             tasks = analysis?.tasks.orEmpty(),
             checks = analysis?.checks.orEmpty(),
             replies = analysis?.takeIf { transcript != null }?.let { ReplySuggester.suggest(it) },
-            note = analysis?.takeIf { transcript != null }?.let { NoteFormatter.format(it, noteLabel(receivedAtMs, durationText)) },
+            note = analysis?.takeIf { transcript != null }?.let { NoteFormatter.format(it, noteLabel(receivedAtMs, durationText), transcription.gaps) },
             warnings = warnings,
             transcript = transcript,
             transcriptionStatus = "${transcription.engine}: ${transcription.status.name.lowercase()}",

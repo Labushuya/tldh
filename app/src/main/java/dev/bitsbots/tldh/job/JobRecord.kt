@@ -3,6 +3,7 @@ package dev.bitsbots.tldh.job
 import dev.bitsbots.tldh.audio.AudioFormat
 import dev.bitsbots.tldh.audio.AudioMetadata
 import dev.bitsbots.tldh.audio.AudioValidation
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import org.json.JSONArray
 import org.json.JSONObject
@@ -82,6 +83,8 @@ data class JobRecord(
     val pcmBytes: Long? = null,
     val transcript: String? = null,
     val words: List<TranscriptWord> = emptyList(),
+    /** Speech without words. Empty also in results from before this was stored: nobody looked for it. */
+    val gaps: List<SpeechGap> = emptyList(),
     val performance: List<String> = emptyList(),
     /**
      * Id of the [dev.bitsbots.tldh.transcription.RecognitionModel] of the last run, so a restart continues
@@ -136,6 +139,9 @@ object JobCodec {
                 })
             }
         })
+        put("gaps", JSONArray().also { array ->
+            record.gaps.forEach { gap -> array.put(JSONObject().put("s", gap.startMs).put("e", gap.endMs)) }
+        })
         put("performance", JSONArray(record.performance))
         put("modelId", record.modelId ?: JSONObject.NULL)
         put("modelName", record.modelName ?: JSONObject.NULL)
@@ -171,6 +177,9 @@ object JobCodec {
             transcript = json.optStringOrNull("transcript"),
             words = json.getJSONArray("words").let { array ->
                 List(array.length()) { index -> decodeWord(array.getJSONObject(index)) }
+            },
+            gaps = if (!json.has("gaps")) emptyList() else json.getJSONArray("gaps").let { array ->
+                List(array.length()) { array.getJSONObject(it).let { gap -> SpeechGap(gap.getLong("s"), gap.getLong("e")) } }
             },
             performance = json.getJSONArray("performance").let { array -> List(array.length()) { array.getString(it) } },
             modelId = json.optStringOrNull("modelId"),

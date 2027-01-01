@@ -26,6 +26,7 @@ import dev.bitsbots.tldh.transcription.RecognitionModels
 import dev.bitsbots.tldh.transcription.RecognitionRequest
 import dev.bitsbots.tldh.transcription.Recognizers
 import dev.bitsbots.tldh.transcription.RunDiagnostics
+import dev.bitsbots.tldh.transcription.SpeechGaps
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.TranscriptionStatus
 import dev.bitsbots.tldh.transcription.WhisperDecoding
@@ -341,6 +342,11 @@ class TldhEngine private constructor(private val context: Context) {
         }
         updateProcessing(token) { it.copy(stage = ProcessingStage.Summarize, progress = 100) }
         val summarizeStarted = SystemClock.elapsedRealtime()
+        val gaps = withContext(Dispatchers.IO) {
+            runCatching { SpeechGaps.find(pcm, start.sampleRate, run) }
+                .onFailure { Log.w(TAG, "Missing speech not checked", it) }
+                .getOrDefault(emptyList())
+        }
 
         val modelName = "${model.displayName} (${model.qualityLabel}) · ${recognizer.details} · $threads Threads " +
             (if (threadChoice == WhisperDecoding.AUTO || threads != threadChoice) "(automatisch)" else "(manuell)")
@@ -350,6 +356,7 @@ class TldhEngine private constructor(private val context: Context) {
             subtitle = resultSubtitle,
             transcript = run.transcript.takeIf { it.isNotBlank() },
             words = run.words,
+            gaps = gaps,
             performance = performance,
             modelName = modelName,
             elapsedMs = run.elapsedMs,
@@ -384,7 +391,11 @@ class TldhEngine private constructor(private val context: Context) {
         val outcome = TranscriptionOutcome(
             status = if (blank) TranscriptionStatus.FAILED else TranscriptionStatus.COMPLETED,
             transcript = record.transcript?.takeIf { it.isNotBlank() },
-            message = if (blank) "In dieser Aufnahme wurde keine Sprache erkannt." else "Lokal transkribiert.",
+            message = when {
+                !blank -> "Lokal transkribiert."
+                record.gaps.isNotEmpty() -> "In dieser Aufnahme wird gesprochen, aber es wurde kein Wort verstanden."
+                else -> "In dieser Aufnahme wurde keine Sprache erkannt."
+            },
             // Jobs from before the model was stored were all done by Whisper.
             engine = (RecognitionModels.byId(record.modelId)?.engine ?: RecognitionEngine.WHISPER).label,
             elapsedMs = record.elapsedMs,
@@ -392,7 +403,9 @@ class TldhEngine private constructor(private val context: Context) {
             words = record.words,
             pcmFile = pcm,
             sampleRate = record.sampleRate,
-            performance = record.performance
+            performance = record.performance,
+            gaps = record.gaps,
+            muchMissing = SpeechGaps.isMuch(record.gaps, audioMs = (record.pcmBytes ?: 0L) / 2 * 1000 / record.sampleRate)
         )
         val source = when (record.origin) {
             AudioOrigin.FILE.name -> "Audiodatei öffnen (ACTION_OPEN_DOCUMENT)"

@@ -1,5 +1,6 @@
 package dev.bitsbots.tldh.ui
 
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -30,7 +31,11 @@ import dev.bitsbots.tldh.MainActivity
 import dev.bitsbots.tldh.engine.EngineTestBase
 import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.job.JobStatus
+import dev.bitsbots.tldh.job.JobStore
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TinyAsrGerman
+import dev.bitsbots.tldh.transcription.TranscriptWord
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -42,6 +47,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowAudioTrack
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
 /** What the user sees and can do with a restored voice note, through the real activity. */
@@ -228,6 +235,103 @@ class TldhAppTest : EngineTestBase() {
             awaitText("Kurz gesagt")
             assertTrue(compose.onAllNodes(playButtons).fetchSemanticsNodes().isNotEmpty())
             compose.onAllNodes(noPlayback).assertCountEquals(0)
+        }
+    }
+
+    /** A finished result with words only in some of the twelve seconds; every place of the recording sounds different. */
+    private fun storedResultWithGaps(vararg gaps: SpeechGap, wordsAt: List<Int>, withAudio: Boolean = true): ByteArray {
+        val pcm = ByteArray(12 * 32_000) { (it / 2 * 31 shr (it % 2 * 8)).toByte() }
+        val words = wordsAt.map { TranscriptWord(wordAt(it), it * 1_000L, it * 1_000L + 900, 0.95f) }
+        val job = storedJob(JobStatus.DONE, attempts = 1, pcm = pcm, withAudio = withAudio)
+        JobStore(jobs).write(job.copy(words = words, transcript = words.joinToString(" ") { it.text }, gaps = gaps.toList()))
+        return pcm
+    }
+
+    /** Without digits, or they would show up as numbers to check. */
+    private fun wordAt(second: Int) = "Wort${'A' + second}"
+
+    private fun top(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().positionInRoot.y
+
+    @Test
+    fun missingSpeechStandsInItsPlaceAndPlaysExactlyThatPart() {
+        val pcm = storedResultWithGaps(SpeechGap(3_000, 9_000), wordsAt = listOf(0, 1, 2, 9, 10, 11))
+        val heard = ByteArrayOutputStream()
+        val listener = ShadowAudioTrack.OnAudioDataWrittenListener { _, bytes, _ -> heard.write(bytes) }
+        ShadowAudioTrack.addAudioDataListener(listener)
+        try {
+            inApp {
+                awaitText("Nicht alles verstanden: Etwa 6 s fehlen. Die Zusammenfassung kann unvollständig sein.")
+                assertTrue(top("Nicht alles verstanden: Etwa 6 s fehlen. Die Zusammenfassung kann unvollständig sein.") < top("Kurz gesagt"))
+                compose.onNodeWithText("1 Stelle prüfen").assertExists()
+                compose.onNodeWithText("Hier wird gesprochen, aber der Text fehlt.").assertExists()
+                compose.onNodeWithText("Nicht verstanden").assertExists()
+                compose.onNodeWithText("Nichts Kritisches unsicher erkannt").assertDoesNotExist()
+
+                val row = "0:03–0:09 nicht verstanden · anhören"
+                assertTrue(top("WortA WortB WortC") < top(row) && top(row) < top("WortJ WortK WortL"))
+                compose.onNodeWithText(row).performScrollTo().performClick()
+                awaitText("0:03–0:09 nicht verstanden · stoppen")
+                assertArrayEquals(pcm.copyOfRange(3 * 32_000, 9 * 32_000), heard.toByteArray())
+                compose.onNodeWithText("0:03–0:09 nicht verstanden · stoppen").performClick()
+                awaitText(row)
+
+                heard.reset()
+                compose.onNode(playButtons).performScrollTo().performClick()
+                awaitUi { heard.size() > 0 }
+                assertArrayEquals(pcm.copyOfRange(3 * 32_000, 9 * 32_000), heard.toByteArray())
+            }
+        } finally {
+            ShadowAudioTrack.removeAudioDataListener(listener)
+        }
+    }
+
+    @Test
+    fun missingSpeechAtTheStartAndAtTheEndIsShownThereAndCopiedToo() {
+        storedResultWithGaps(SpeechGap(0, 2_000), SpeechGap(10_000, 12_000), wordsAt = (2..9).toList())
+        inApp { activity ->
+            awaitText("2 Stellen prüfen")
+            val words = (2..9).joinToString(" ") { wordAt(it) }
+            val transcript = compose.onAllNodesWithText(words).fetchSemanticsNodes().maxOf { it.positionInRoot.y }
+            assertTrue(top("0:00–0:02 nicht verstanden · anhören") < transcript)
+            assertTrue(top("0:10–0:12 nicht verstanden · anhören") > transcript)
+
+            compose.onNodeWithContentDescription("Alles kopieren").performClick()
+            var copied = ""
+            activity.onActivity { copied = it.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString() }
+            assertTrue(copied, copied.contains("Nicht verstanden\n- 0:00–0:02\n- 0:10–0:12\n"))
+            assertTrue(copied, copied.contains("Transkript\n[0:00–0:02 nicht verstanden] $words [0:10–0:12 nicht verstanden]\n"))
+        }
+    }
+
+    @Test
+    fun aShortGapInALongNoteIsListedButNotAnnouncedFirst() {
+        val job = storedJob(JobStatus.DONE, attempts = 1)
+        JobStore(jobs).write(job.copy(gaps = listOf(SpeechGap(1_500, 3_200)), pcmBytes = 300L * 32_000))
+        inApp {
+            // "nicht" is unsure in this result.
+            awaitText("2 Stellen prüfen")
+            compose.onNodeWithText("Hier fehlt Text, oder ein wichtiges Wort ist unsicher erkannt.").assertExists()
+            compose.onAllNodes(hasText("Nicht alles verstanden", substring = true)).assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun withoutTheAudioCopyAGapIsNamedButCannotBePlayed() {
+        storedResultWithGaps(SpeechGap(3_000, 9_000), wordsAt = listOf(0, 1, 2, 9, 10, 11), withAudio = false)
+        inApp {
+            awaitText("0:03–0:09 nicht verstanden")
+            compose.onNode(hasText("0:03–0:09 nicht verstanden") and hasClickAction()).assertDoesNotExist()
+            compose.onAllNodes(playButtons).assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun aResultWithoutMissingSpeechSaysNothingAboutIt() {
+        storedResultWithGaps(wordsAt = (0..11).toList())
+        inApp {
+            awaitText("Nichts Kritisches unsicher erkannt")
+            compose.onAllNodes(hasText("nicht verstanden", substring = true, ignoreCase = true)).assertCountEquals(0)
+            compose.onNodeWithText("Alle Wörter wurden sicher erkannt.").assertExists()
         }
     }
 

@@ -1,7 +1,9 @@
 package dev.bitsbots.tldh.analysis
 
 import dev.bitsbots.tldh.transcription.ConfidenceLevel
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
+import dev.bitsbots.tldh.transcription.wordsBefore
 import java.util.Locale
 
 /** Word classes whose misrecognition can change or invert what a voice note says. */
@@ -37,16 +39,26 @@ object SentenceSplitter {
     private val abbreviations = setOf("z.b.", "ca.", "dr.", "bzw.", "usw.", "evtl.", "ggf.", "u.a.", "etc.", "nr.", "str.", "d.h.")
     private val ordinal = Regex("""^\d{1,2}\.$""")
 
-    fun split(words: List<TranscriptWord>): List<Sentence> {
+    /**
+     * [gaps]: speech the recognition left out. What was said before and after it is never one sentence;
+     * "…" shows where a sentence is cut off.
+     */
+    fun split(words: List<TranscriptWord>, gaps: List<SpeechGap> = emptyList()): List<Sentence> {
         val sentences = mutableListOf<Sentence>()
+        val cuts = gaps.map { it.wordsBefore(words) }.toSet()
         var start = 0
+        var cutBefore = false
         words.forEachIndexed { index, word ->
             val text = word.text.trimEnd('"', '\'', '“', '”', '»', '«', ')')
             val endsSentence = text.endsWith('.') || text.endsWith('!') || text.endsWith('?')
             val isAbbreviation = text.lowercase(Locale.GERMAN) in abbreviations || ordinal.matches(text)
-            if ((endsSentence && !isAbbreviation) || index == words.lastIndex) {
-                sentences += Sentence(words.subList(start, index + 1).joinToString(" ") { it.text }, start, index)
+            val complete = endsSentence && !isAbbreviation
+            val cutAfter = !complete && index + 1 in cuts
+            if (complete || cutAfter || index == words.lastIndex) {
+                val sentence = words.subList(start, index + 1).joinToString(" ") { it.text }
+                sentences += Sentence((if (cutBefore) "… " else "") + sentence + (if (cutAfter) " …" else ""), start, index)
                 start = index + 1
+                cutBefore = cutAfter
             }
         }
         return sentences

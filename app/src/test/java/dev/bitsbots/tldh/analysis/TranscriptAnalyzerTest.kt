@@ -1,6 +1,7 @@
 package dev.bitsbots.tldh.analysis
 
 import dev.bitsbots.tldh.transcription.ConfidenceLevel
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TinyAsrOutput
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import org.junit.Assert.assertEquals
@@ -139,6 +140,36 @@ class TranscriptAnalyzerTest {
         assertEquals(listOf("17:30", "Uhr"), analysis.checks.map { it.word.text })
         assertEquals(6_480L, analysis.checks.first().word.startMs)
         assertEquals(mapOf("um 17:30 Uhr" to ConfidenceLevel.SEHR_UNSICHER), analysis.unsurePhrases)
+    }
+
+    /** A gap of two seconds before the word at [index]; the words after it come later. */
+    private fun withGap(words: List<TranscriptWord>, index: Int): Pair<List<TranscriptWord>, List<SpeechGap>> {
+        val at = words[index].startMs!!
+        val moved = words.mapIndexed { i, w -> if (i < index) w else w.copy(startMs = w.startMs!! + 2_000, endMs = w.endMs!! + 2_000) }
+        return moved to listOf(SpeechGap(at, at + 1_900))
+    }
+
+    @Test fun nothingIsJoinedAcrossMissingSpeech() {
+        val (words, gaps) = withGap(words("Ich komme am Samstag um 17 Uhr nicht. Passt das?"), 5)
+        assertEquals(
+            listOf("Ich komme am Samstag um …", "… 17 Uhr nicht.", "Passt das?"),
+            SentenceSplitter.split(words, gaps).map { it.text }
+        )
+        val analysis = TranscriptAnalyzer.analyze(words, gaps)
+        assertEquals(listOf("am Samstag", "17 Uhr"), analysis.datesAndNumbers)
+        assertFalse(analysis.tldr, analysis.tldr.contains("um 17"))
+        assertEquals(listOf("Passt das?"), analysis.questions)
+    }
+
+    @Test fun aGapBetweenSentencesChangesNoSentence() {
+        val (words, gaps) = withGap(words("Ich komme nicht. Passt das?"), 3)
+        assertEquals(listOf("Ich komme nicht.", "Passt das?"), SentenceSplitter.split(words, gaps).map { it.text })
+    }
+
+    @Test fun aCopiedNoteNamesWhatIsMissing() {
+        val (words, gaps) = withGap(words("Ich komme am Samstag um 17 Uhr nicht."), 5)
+        assertTrue(NoteFormatter.format(TranscriptAnalyzer.analyze(words, gaps), "x", gaps).endsWith("Nicht verstanden:\n• 0:01–0:04"))
+        assertFalse(NoteFormatter.format(TranscriptAnalyzer.analyze(words), "x").contains("Nicht verstanden"))
     }
 
     @Test fun plainTextFallbackStillSummarizes() {

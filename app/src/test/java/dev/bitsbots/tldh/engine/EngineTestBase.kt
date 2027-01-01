@@ -149,11 +149,12 @@ abstract class EngineTestBase {
         resultOpens: Int = 0,
         createdAtMs: Long = System.currentTimeMillis(),
         withAudio: Boolean = true,
-        modelId: String? = null
+        modelId: String? = null,
+        pcm: ByteArray = ByteArray(PCM_BYTES) { (it % 7).toByte() }
     ): JobRecord {
         val store = JobStore(jobs)
         val created = store.create("SHARE", "Sprachnachricht", "WhatsApp")
-        if (withAudio) store.pcmFileOf(created.id).writeBytes(ByteArray(PCM_BYTES) { (it % 7).toByte() })
+        if (withAudio) store.pcmFileOf(created.id).writeBytes(pcm)
         val record = if (status == JobStatus.PREPARING) {
             created.copy(createdAtMs = createdAtMs)
         } else {
@@ -164,7 +165,7 @@ abstract class EngineTestBase {
                 modelId = modelId,
                 createdAtMs = createdAtMs,
                 meta = JobMeta("PTT-20270101-WA0001.opus", 4_000, "audio/ogg", "opus", 2_000, "OGG_OPUS", emptyList()),
-                pcmBytes = PCM_BYTES.toLong(),
+                pcmBytes = pcm.size.toLong(),
                 transcript = "Ich komme nicht um 17 Uhr.".takeIf { status == JobStatus.DONE },
                 words = if (status == JobStatus.DONE) {
                     "Ich komme nicht um 17 Uhr.".split(" ").mapIndexed { i, word -> TranscriptWord(word, i * 300L, i * 300L + 200L, if (word == "nicht") 0.3f else 0.95f) }

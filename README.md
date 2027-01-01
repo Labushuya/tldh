@@ -25,6 +25,7 @@
    - **Stellen prüfen** – uncertain words that can change the meaning (times, numbers, durations and negations first, then conditions and must/can), each with a play button for that exact moment.
    - **Kernpunkte** – questions to you, dates and amounts (uncertain ones are marked), requests.
    - **Antworten** – three replies in your tone (kurz, freundlich, förmlich), one tap to copy. Or copy the whole thing as a note.
+   - **Nicht verstanden** – if somebody speaks but no words were recognized, the result says so, with a button to hear exactly that part: in the transcript, under "Stellen prüfen" and, if a lot is missing, above the summary.
    - **Transkript** – uncertain words are tinted *and* underlined (dotted = unsure, wavy = very unsure), tap to hear them.
 4. Close the result and the session is gone: audio, transcript and summary are deleted. If the app is killed in the middle, the voice note is still there on the next start: a finished result comes back, an interrupted transcription runs again (after two interruptions you choose). If something goes wrong, e.g. the storage is full, tl;dh says why and you can try again without sharing it a second time.
 
