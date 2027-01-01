@@ -1,15 +1,32 @@
 //! Transcribes a raw 16 kHz mono PCM16 file with TinyASR and prints one JSON object per line:
 //! {"type":"words","position":s,"words":[{"text","start","end","p"}]} per decoded piece (times in seconds),
+//! {"type":"found","words":[...]} per place where a second try found words the first one had left out,
+//! {"type":"speech","sections":[[start,end],...]} with what Silero VAD takes for speech,
 //! then {"type":"done"}. `p` (0..1) is the probability of the word's least sure token. Without the last line
 //! the output is incomplete.
 //!
+//! Why a second try: for some pieces of up to 20 s the model writes nothing at all although somebody speaks.
+//! It depends on where the piece begins. The same audio, cut where the words stop, is often recognized.
+//!
 //! Exit codes: 2 for a wrong call or an unreadable file, 3 when nobody reads the output any more.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::process::exit;
 
 /// Ten seconds of audio at a time: the decoder keeps only a short window, so long notes use constant memory.
 const CHUNK_BYTES: u64 = 10 * 16_000 * 2;
+/// What the VAD hears at a time, and its duration in seconds.
+const VAD_CHUNK: usize = 512;
+const VAD_STEP: f32 = VAD_CHUNK as f32 / 16_000.0;
+/// Speech begins above the first and ends at or below the second probability, as in TinyASR.
+const VAD_ON: f32 = 0.5;
+const VAD_OFF: f32 = 0.35;
+/// A place between two words gets a second try if it holds this many seconds of speech.
+const RETRY_SPEECH: f32 = 0.9;
+/// Fewer words are not taken over: mostly they are the neighbours' sounds, heard a second time.
+const RETRY_WORDS: usize = 4;
+/// Distance of words found to their neighbours (s).
+const RETRY_EDGE: f32 = 0.08;
 
 struct Args {
     model: String,
@@ -67,8 +84,8 @@ fn print_line(line: &str) {
     }
 }
 
-fn print_words(words: &[tinyasr::Word], position: f32) {
-    let mut line = format!("{{\"type\":\"words\",\"position\":{position:.2},\"words\":[");
+fn print_words(head: &str, words: &[tinyasr::Word]) {
+    let mut line = format!("{{{head},\"words\":[");
     for (i, w) in words.iter().enumerate() {
         if i > 0 {
             line.push(',');
@@ -81,35 +98,167 @@ fn print_words(words: &[tinyasr::Word], position: f32) {
     print_line(&line);
 }
 
+fn print_piece(words: &[tinyasr::Word], position: f32) {
+    print_words(&format!("\"type\":\"words\",\"position\":{position:.2}"), words);
+}
+
+/// Silero VAD over the whole recording. TinyASR runs its own and does not hand out what it heard.
+struct Speech {
+    vad: tinyasr::Vad,
+    state: tinyasr::VadState,
+    rest: Vec<f32>,
+    /// One per [`VAD_STEP`].
+    flags: Vec<bool>,
+}
+
+impl Speech {
+    fn load(path: &str) -> Speech {
+        let bytes = std::fs::read(path).unwrap_or_else(|e| fail(&format!("cannot open the VAD model: {e}")));
+        let vad = tinyasr::Vad::from_onnx(&bytes).unwrap_or_else(|e| fail(e));
+        Speech { vad, state: tinyasr::VadState::new(), rest: Vec::new(), flags: Vec::new() }
+    }
+
+    fn push(&mut self, samples: &[f32]) {
+        self.rest.extend_from_slice(samples);
+        let whole = self.rest.len() / VAD_CHUNK * VAD_CHUNK;
+        for chunk in self.rest[..whole].chunks_exact(VAD_CHUNK) {
+            let p = self.vad.chunk(&mut self.state, chunk);
+            self.flags.push(p > VAD_ON || (p > VAD_OFF && self.flags.last() == Some(&true)));
+        }
+        self.rest.drain(..whole);
+    }
+
+    fn print(&self) {
+        let mut sections: Vec<String> = Vec::new();
+        let mut i = 0;
+        for run in self.flags.chunk_by(|a, b| a == b) {
+            if run[0] {
+                sections.push(format!("[{:.2},{:.2}]", i as f32 * VAD_STEP, (i + run.len()) as f32 * VAD_STEP));
+            }
+            i += run.len();
+        }
+        print_line(&format!("{{\"type\":\"speech\",\"sections\":[{}]}}", sections.join(",")));
+    }
+}
+
+/// The places before, between and after `words` (start, end; in order) with enough speech for a second try.
+fn places_without_words(words: &[(f32, f32)], flags: &[bool]) -> Vec<(f32, f32)> {
+    let end = flags.len() as f32 * VAD_STEP;
+    let mut from = 0.0_f32;
+    let mut places = Vec::new();
+    for &(start, stop) in words.iter().chain([&(end, end)]) {
+        let (i, j) = ((from / VAD_STEP) as usize, ((start / VAD_STEP) as usize).min(flags.len()));
+        let speech = flags.get(i..j).map_or(0, |f| f.iter().filter(|f| **f).count());
+        if speech as f32 * VAD_STEP >= RETRY_SPEECH {
+            places.push((from, start));
+        }
+        from = from.max(stop);
+    }
+    places
+}
+
+fn read_samples(pcm: &mut impl Read, bytes: &mut Vec<u8>, limit: u64) -> Vec<f32> {
+    bytes.clear();
+    pcm.take(limit).read_to_end(bytes).unwrap_or_else(|e| fail(&format!("cannot read the audio: {e}")));
+    bytes.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).collect()
+}
+
+/// Recognizes one place on its own, greedily: that leaves out less than beam search. Empty if it brings nothing.
+fn second_try(models: &tinyasr::Models, lang: &str, pcm: &mut std::fs::File, (from, to): (f32, f32)) -> Vec<tinyasr::Word> {
+    let sample = |s: f32| (s as f64 * 16_000.0) as u64;
+    let mut left = (sample(to) - sample(from)) * 2;
+    pcm.seek(SeekFrom::Start(sample(from) * 2)).unwrap_or_else(|e| fail(&format!("cannot read the audio: {e}")));
+    let mut t = tinyasr::Transcription::new(models, lang, 1).unwrap_or_else(|e| fail(&e));
+    let mut words = Vec::new();
+    let mut bytes = Vec::new();
+    loop {
+        let samples = read_samples(pcm, &mut bytes, left.min(CHUNK_BYTES));
+        left -= bytes.len() as u64;
+        if samples.is_empty() { t.finish() } else { t.push(&samples) }
+        words.extend(t.by_ref().flatten());
+        if samples.is_empty() {
+            break;
+        }
+    }
+    for w in &mut words {
+        w.start += from;
+        w.end += from;
+    }
+    words.retain(|w| w.start >= from + RETRY_EDGE && w.end <= to - RETRY_EDGE);
+    if words.len() < RETRY_WORDS {
+        words.clear();
+    }
+    words
+}
+
 fn main() {
     let a = args();
     let mut pcm = std::fs::File::open(&a.pcm).unwrap_or_else(|e| fail(&format!("cannot open the audio: {e}")));
     let mut models = tinyasr::Models::load_file(&a.model, &a.vad).unwrap_or_else(|e| fail(e));
     models.set_threads(a.threads);
     let mut t = tinyasr::Transcription::new(&models, &a.lang, tinyasr::DEFAULT_BEAM).unwrap_or_else(|e| fail(&e));
+    let mut speech = Speech::load(&a.vad);
+    let mut times = Vec::new();
     let mut bytes = Vec::new();
     let mut reported = 0.0;
     loop {
-        bytes.clear();
-        (&mut pcm).take(CHUNK_BYTES).read_to_end(&mut bytes).unwrap_or_else(|e| fail(&format!("cannot read the audio: {e}")));
-        if bytes.is_empty() {
+        let samples = read_samples(&mut pcm, &mut bytes, CHUNK_BYTES);
+        if samples.is_empty() {
             t.finish();
         } else {
-            let samples: Vec<f32> = bytes.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).collect();
+            speech.push(&samples);
             t.push(&samples);
         }
         while let Some(words) = t.next() {
             reported = t.position();
-            print_words(&words, reported);
+            times.extend(words.iter().map(|w| (w.start, w.end)));
+            print_piece(&words, reported);
         }
         // Silence has no words, but it is progress too.
         if t.position() > reported {
             reported = t.position();
-            print_words(&[], reported);
+            print_piece(&[], reported);
         }
-        if bytes.is_empty() {
+        if samples.is_empty() {
             break;
         }
     }
+    for place in places_without_words(&times, &speech.flags) {
+        let words = second_try(&models, &a.lang, &mut pcm, place);
+        if !words.is_empty() {
+            print_words("\"type\":\"found\"", &words);
+        }
+    }
+    speech.print();
     print_line("{\"type\":\"done\"}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `speech`: seconds [start, end) with speech in a recording of `length` seconds.
+    fn flags(length: f32, speech: &[(f32, f32)]) -> Vec<bool> {
+        (0..(length / VAD_STEP) as usize).map(|i| speech.iter().any(|s| (s.0..s.1).contains(&(i as f32 * VAD_STEP)))).collect()
+    }
+
+    #[test]
+    fn places_with_speech_but_without_words_at_the_start_in_the_middle_and_at_the_end() {
+        let heard = flags(30.0, &[(0.0, 30.0)]);
+        let places = places_without_words(&[(5.0, 6.0), (6.2, 7.0), (12.0, 13.0), (13.1, 20.0)], &heard);
+        assert_eq!(places.len(), 3);
+        assert_eq!((places[0], places[1], places[2].0), ((0.0, 5.0), (7.0, 12.0), 20.0));
+    }
+
+    #[test]
+    fn silence_and_complete_text_need_no_second_try() {
+        assert!(places_without_words(&[(1.0, 2.0), (12.0, 13.0)], &flags(13.0, &[(0.9, 2.5), (11.9, 13.0)])).is_empty());
+        assert!(places_without_words(&[], &flags(20.0, &[])).is_empty());
+        assert!(places_without_words(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn without_any_word_the_whole_recording_is_tried_again() {
+        assert_eq!(places_without_words(&[], &flags(8.0, &[(2.0, 4.0)])).len(), 1);
+    }
 }
