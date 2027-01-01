@@ -43,7 +43,7 @@ Close result → job folder removed (retire, then delete) → Start with confirm
 - Ending a job renames its folder on the main thread (it must be off the list before anything else happens) and deletes the files on `Dispatchers.IO`.
 - Each whisper run uses its own file names, so a child process that outlived the app cannot write into the run that continues the job.
 
-Glass: `Modifier.glassSource` records the scrolling content into a `GraphicsLayer`; `GlassPane` draws that layer again with a `BlurEffect`, clipped to its shape, under a tint and a hairline. On Android < 12 the pane falls back to a near-opaque tint.
+Glass: `Modifier.glassSource` records the scrolling content into a `GraphicsLayer`; `GlassPane` lays the opaque background color, draws that layer again with a `BlurEffect`, clipped to its shape, and adds a tint and a hairline. On Android < 12 the blurred layer is left out.
 
 `whisper-cli` is built from `whisper.cpp` source by `scripts/build-whisper-android.sh` (Gradle task `buildWhisperCli`) and packaged as `lib/arm64-v8a/libwhisper_cli*.so`, so Android extracts it into the native library dir, the one app location it may execute from.
 

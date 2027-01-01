@@ -32,6 +32,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import dev.bitsbots.tldh.ui.theme.TldhColors
 import dev.bitsbots.tldh.ui.theme.TldhGlass
 
 /**
@@ -40,8 +41,9 @@ import dev.bitsbots.tldh.ui.theme.TldhGlass
  * The content to blur is marked with [glassSource]; it records itself into a graphics layer on
  * every draw. A [GlassPane] placed above it (as a sibling, never inside the source) draws that
  * layer again into its own blurred layer, clipped to its shape, then lays a tint and a lit
- * hairline on top.
- * Real-time blur needs Android 12 (RenderEffect); older versions get an almost opaque tint.
+ * hairline on top. Below the blurred copy lies the plain background color: the source has transparent
+ * areas, and without it the sharp original would show through the pane.
+ * Real-time blur needs Android 12 (RenderEffect); older versions get a stronger tint instead.
  */
 @Stable
 class GlassState internal constructor(internal val content: GraphicsLayer) {
@@ -100,6 +102,7 @@ fun GlassPane(
                 val outline = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
                 val source = state
                 val blur = source != null && GlassBlurSupported && source.size.width > 0 && source.size.height > 0
+                drawPath(outline, TldhColors.Background, alpha = amount)
                 if (blur && source != null) {
                     val radius = blurRadius.toPx()
                     blurred.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
