@@ -78,6 +78,7 @@ class TldhAppTest : EngineTestBase() {
         inApp {
             awaitText("Erkennung abgebrochen")
             compose.onNodeWithText("Arbeitsspeicher", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Technischer Grund: Erkennung beendet, Code 137").assertIsDisplayed()
             whisper("ok")
             compose.onNodeWithText("Erneut versuchen").performClick()
             awaitUi { state is TldhUiState.Result }

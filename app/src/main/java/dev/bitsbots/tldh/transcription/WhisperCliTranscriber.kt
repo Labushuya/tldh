@@ -1,6 +1,8 @@
 package dev.bitsbots.tldh.transcription
 
 import android.content.Context
+import android.util.Log
+import dev.bitsbots.tldh.BuildConfig
 import dev.bitsbots.tldh.job.JobFileGuard
 import dev.bitsbots.tldh.job.JobStorageException
 import kotlinx.coroutines.Dispatchers
@@ -123,8 +125,9 @@ class WhisperCliTranscriber(private val runtime: WhisperRuntime) {
             stdoutReader.join(2_000)
             val exitCode = proc.exitValue()
             if (exitCode != 0) {
-                val tail = synchronized(stderrTail) { stderrTail.takeLast(4).joinToString(" | ") }
-                throw WhisperExitException(exitCode, "whisper.cpp beendet mit Code $exitCode${if (tail.isNotBlank()) ": $tail" else ""}")
+                // The recognized text goes to stdout only, so stderr holds settings, paths and progress.
+                if (BuildConfig.DEBUG) Log.d(TAG, "whisper-cli ended with $exitCode: ${synchronized(stderrTail) { stderrTail.joinToString(" | ") }}")
+                throw WhisperExitException(exitCode, "whisper.cpp beendet mit Code $exitCode")
             }
 
             val jsonFile = File("${outputBase.absolutePath}.json")
@@ -154,6 +157,7 @@ class WhisperCliTranscriber(private val runtime: WhisperRuntime) {
     }
 
     private companion object {
+        const val TAG = "WhisperCli"
         const val RUN_FILE_PREFIX = "tldh-whisper-"
         const val KILL_WAIT_SECONDS = 2L
     }

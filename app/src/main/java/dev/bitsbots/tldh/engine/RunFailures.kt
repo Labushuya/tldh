@@ -5,7 +5,7 @@ import dev.bitsbots.tldh.job.JobStorageException
 import dev.bitsbots.tldh.transcription.WhisperExitException
 import dev.bitsbots.tldh.transcription.WhisperTimeoutException
 
-/** Why a voice note is not done yet, in the user's words. [detail] is the technical reason for bug reports. */
+/** Why a voice note is not done yet, in the user's words. [detail] is the technical reason for bug reports, one short line. */
 data class RunProblem(val headline: String, val message: String, val detail: String? = null)
 
 /** Turns errors into a decision (is another attempt worth it?) and into text. No file or UI access. */
@@ -45,8 +45,23 @@ object RunFailures {
             else ->
                 "Das hat nicht geklappt" to "Beim Verarbeiten ist ein Fehler aufgetreten. Versuche es noch einmal."
         }
-        return RunProblem(headline, message, error.message?.takeIf { it.isNotBlank() }?.take(MAX_DETAIL_CHARS))
+        return RunProblem(headline, message, technicalReason(error, causes))
     }
+
+    /**
+     * Only tl;dh's own fixed texts and error codes. Messages of other errors can hold paths or pieces
+     * of the transcript (a JSON error quotes its input), so those errors are named by their type.
+     */
+    private fun technicalReason(error: Throwable, causes: List<Throwable>): String? =
+        causes.firstNotNullOfOrNull { cause ->
+            when {
+                cause is WhisperExitException -> "Erkennung beendet, Code ${cause.exitCode}"
+                cause is WhisperTimeoutException || cause is JobStorageException -> cause.message
+                cause is MediaCodec.CodecException -> "Audiodecoder, Code ${cause.errorCode}"
+                isStorageFull(cause) -> "Speicher voll"
+                else -> null
+            }
+        } ?: error.javaClass.simpleName.takeIf { it.isNotBlank() }
 
     /** Android and the JVM report a full disk only as text: ENOSPC/EDQUOT or their descriptions. */
     private fun isStorageFull(error: Throwable): Boolean {
@@ -62,5 +77,4 @@ object RunFailures {
     /** 128 + SIGKILL: Android ended the process, usually because memory ran out. */
     private const val EXIT_SIGKILL = 137
     private const val MAX_CAUSES = 8
-    private const val MAX_DETAIL_CHARS = 240
 }

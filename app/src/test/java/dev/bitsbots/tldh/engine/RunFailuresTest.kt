@@ -42,9 +42,24 @@ class RunFailuresTest {
     }
 
     @Test
-    fun technicalReasonIsKeptButShortened() {
-        assertEquals("kaputt", RunFailures.describe(IllegalStateException("kaputt")).detail)
-        assertEquals(240, RunFailures.describe(IllegalStateException("x".repeat(5_000))).detail!!.length)
-        assertEquals(null, RunFailures.describe(IllegalStateException()).detail)
+    fun technicalReasonIsOneCleanLine() {
+        fun reason(error: Throwable) = RunFailures.describe(error).detail
+
+        assertEquals("Erkennung beendet, Code 137", reason(WhisperExitException(137, WHISPER_OUTPUT)))
+        assertEquals("Erkennung beendet, Code 1", reason(IllegalStateException(WHISPER_OUTPUT, WhisperExitException(1, WHISPER_OUTPUT))))
+        assertEquals("Zeitlimit", reason(WhisperTimeoutException("Zeitlimit")))
+        assertEquals("Auftrag konnte nicht gespeichert werden.", reason(JobStorageException("Auftrag konnte nicht gespeichert werden.", androidFullDisk)))
+        assertEquals("Speicher voll", reason(androidFullDisk))
+    }
+
+    @Test
+    fun technicalReasonNeverQuotesAForeignMessage() {
+        // Paths, and JSON errors that repeat their input, which can be the transcript.
+        assertEquals("FileNotFoundException", RunFailures.describe(FileNotFoundException("/data/user/0/app/no_backup/jobs/1/audio.pcm: open failed")).detail)
+        assertEquals("IllegalStateException", RunFailures.describe(IllegalStateException("Unterminated string in {\"transcript\":\"Ich komme nicht")).detail)
+    }
+
+    private companion object {
+        const val WHISPER_OUTPUT = "main: processing '/data/user/0/app/no_backup/jobs/1/tldh-whisper-2.wav' | whisper_print_progress_callback: progress =  69%"
     }
 }
