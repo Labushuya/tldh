@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -39,14 +41,14 @@ import dev.bitsbots.tldh.ui.theme.TldhShapes
 import dev.bitsbots.tldh.ui.theme.TldhType
 import dev.bitsbots.tldh.ui.theme.tabular
 
-/** Top bar content: leading close/back icon, title (and subtitle), trailing actions. */
+/** Top bar content: leading close/back icon (none if [icon] is null), title (and subtitle), trailing actions. */
 @Composable
 fun ScreenTitleBar(
-    icon: ImageVector,
-    iconDescription: String,
+    icon: ImageVector?,
     title: String,
     subtitle: String?,
-    onIcon: () -> Unit,
+    iconDescription: String = "",
+    onIcon: () -> Unit = {},
     large: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
@@ -54,11 +56,11 @@ fun ScreenTitleBar(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .padding(start = 4.dp, end = 8.dp),
+            .padding(start = if (icon != null) 4.dp else 20.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        RoundIconButton(icon = icon, contentDescription = iconDescription, onClick = onIcon)
+        if (icon != null) RoundIconButton(icon = icon, contentDescription = iconDescription, onClick = onIcon)
         Column(Modifier.weight(1f)) {
             Text(
                 title,
@@ -79,6 +81,25 @@ fun ScreenTitleBar(
         }
         actions()
     }
+}
+
+/** Asks before something is deleted. */
+@Composable
+fun ConfirmDialog(title: String, text: String, confirm: String, dismiss: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(confirm, color = TldhColors.Danger, style = TldhType.Label) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(dismiss, color = TldhColors.Text, style = TldhType.Label) }
+        },
+        title = { Text(title, style = TldhType.Title) },
+        text = { Text(text, style = TldhType.Body) },
+        containerColor = TldhColors.SurfaceRaised,
+        titleContentColor = TldhColors.Text,
+        textContentColor = TldhColors.TextMuted
+    )
 }
 
 /** Three bouncing bars while a snippet plays; static when animations are off. */

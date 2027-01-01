@@ -85,6 +85,11 @@ data class JobRecord(
     val performance: List<String> = emptyList(),
     val modelName: String? = null,
     val elapsedMs: Long? = null,
+    /**
+     * How often the finished result was about to be shown without reaching the screen. Counted before
+     * showing it and reset once it was visible, so a result that crashes the app is noticed.
+     */
+    val resultOpens: Int = 0,
     val corrections: Map<Int, String> = emptyMap()
 )
 
@@ -128,6 +133,7 @@ object JobCodec {
         put("performance", JSONArray(record.performance))
         put("modelName", record.modelName ?: JSONObject.NULL)
         put("elapsedMs", record.elapsedMs ?: JSONObject.NULL)
+        put("resultOpens", record.resultOpens)
         put("corrections", JSONObject().also { obj -> record.corrections.forEach { (index, text) -> obj.put(index.toString(), text) } })
     }.toString()
 
@@ -140,7 +146,8 @@ object JobCodec {
         val attempts = json.getInt("attempts")
         val sampleRate = json.getInt("sampleRate")
         val pcmBytes = json.optLongOrNull("pcmBytes")
-        if (attempts < 0 || sampleRate <= 0 || (pcmBytes != null && pcmBytes < 0)) return null
+        val resultOpens = json.optInt("resultOpens", 0)
+        if (attempts < 0 || resultOpens < 0 || sampleRate <= 0 || (pcmBytes != null && pcmBytes < 0)) return null
         val id = json.getString("id")
         if (id.isBlank()) return null
         return JobRecord(
@@ -161,6 +168,7 @@ object JobCodec {
             performance = json.getJSONArray("performance").let { array -> List(array.length()) { array.getString(it) } },
             modelName = json.optStringOrNull("modelName"),
             elapsedMs = json.optLongOrNull("elapsedMs"),
+            resultOpens = resultOpens,
             corrections = json.getJSONObject("corrections").let { obj ->
                 obj.keys().asSequence().associate { key -> key.toInt() to obj.getString(key) }
             }

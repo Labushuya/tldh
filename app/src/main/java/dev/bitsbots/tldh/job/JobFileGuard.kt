@@ -5,15 +5,18 @@ import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 
 /**
- * The only code in tl;dh that deletes anything. A target is removed only if it lies strictly inside
- * [root], is spelled without ".." and has no symbolic link on its way or at its end. Links found
- * inside a removed folder are removed as links and never followed, so nothing outside [root] (for
- * example the original audio in a messenger's media folder) can be touched through them.
+ * The only code in tl;dh that deletes data from voice notes (working copies, whisper's files, job
+ * states). Recognition models and update downloads are deleted elsewhere. A target is removed only
+ * if it lies strictly inside [root], is spelled without ".." and has no symbolic link on its way or
+ * at its end. Links found inside a removed folder are removed as links and never followed, so
+ * nothing outside [root] (for example the original audio in a messenger's media folder) can be
+ * touched through them.
  *
  * Returns false when a request is refused, true when the target is gone afterwards.
  */
@@ -48,10 +51,16 @@ object JobFileGuard {
     }
 
     /** Walks without FOLLOW_LINKS: a link is reported as a file and its own entry is removed. */
-    private object RemoveWithoutFollowing : SimpleFileVisitor<Path>() {
+    internal object RemoveWithoutFollowing : SimpleFileVisitor<Path>() {
         override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
             Files.deleteIfExists(file)
             return FileVisitResult.CONTINUE
+        }
+
+        /** Gone between listing and visiting, e.g. because two clean-ups overlap: nothing left to do. */
+        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+            if (exc is NoSuchFileException) return FileVisitResult.CONTINUE
+            throw exc
         }
 
         override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {

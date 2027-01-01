@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import dev.bitsbots.tldh.engine.RunProblem
 import dev.bitsbots.tldh.transcription.WhisperModelCatalog
 import dev.bitsbots.tldh.transcription.WhisperModelSpec
 import dev.bitsbots.tldh.ui.ModelUiState
@@ -33,11 +34,10 @@ import dev.bitsbots.tldh.ui.theme.TldhColors
 import dev.bitsbots.tldh.ui.theme.TldhType
 import dev.bitsbots.tldh.ui.theme.tabular
 
-/** One-time setup: pick and download a recognition model, then continue with the pending audio. */
+/** One-time setup while a voice note waits: pick and download a recognition model, then continue with it. */
 @Composable
 fun SetupScreen(
     models: ModelUiState,
-    hasPendingAudio: Boolean,
     onDownload: (WhisperModelSpec) -> Unit,
     onUseInstalled: (WhisperModelSpec) -> Unit,
     onClose: () -> Unit
@@ -50,7 +50,7 @@ fun SetupScreen(
             ScreenTitleBar(
                 icon = TldhIcons.Close,
                 iconDescription = "Schließen",
-                title = if (hasPendingAudio) "Sprachnachricht wartet" else "Erkennung einrichten",
+                title = "Sprachnachricht wartet",
                 subtitle = null,
                 onIcon = onClose
             )
@@ -69,13 +69,13 @@ fun SetupScreen(
                         )
                         LinearProgress(download.progress)
                         Text(
-                            if (hasPendingAudio) "Danach wird deine Sprachnachricht sofort verarbeitet." else "Danach ist tl;dh startklar.",
+                            "Danach wird deine Sprachnachricht sofort verarbeitet.",
                             style = TldhType.Caption,
                             color = TldhColors.TextMuted
                         )
                     }
                     selected in models.installed -> PrimaryButton(
-                        text = if (hasPendingAudio) "Verwenden und loslegen" else "Verwenden",
+                        text = "Verwenden und loslegen",
                         onClick = { onUseInstalled(selected) }
                     )
                     else -> PrimaryButton(
@@ -94,7 +94,8 @@ fun SetupScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Einmal einrichten", style = TldhType.Headline, modifier = Modifier.semantics { heading() })
                 Text(
-                    "tl;dh erkennt Sprache direkt auf deinem Handy. Dafür braucht es einmalig ein Erkennungsmodell, danach läuft alles offline.",
+                    "tl;dh erkennt Sprache direkt auf deinem Handy. Dafür braucht es einmalig ein Erkennungsmodell, danach läuft alles offline. " +
+                        "Deine Sprachnachricht ist übernommen und wartet so lange, höchstens 24 Stunden.",
                     style = TldhType.Body,
                     color = TldhColors.TextMuted
                 )
@@ -167,14 +168,14 @@ fun ErrorScreen(title: String, message: String, onOpenFile: () -> Unit, onClose:
 }
 
 /**
- * Shown after a voice note's transcription was interrupted twice (app killed or crashed each time).
- * Nothing restarts on its own: the user chooses between a retry and discarding the note.
+ * The voice note is still there, but [problem] stopped it. Nothing restarts on its own: the user
+ * chooses between a retry and discarding the note. Only the button discards, so there is no close icon.
  */
 @Composable
-fun InterruptedScreen(title: String, onRetry: () -> Unit, onDiscard: () -> Unit) {
+fun InterruptedScreen(title: String, problem: RunProblem, onRetry: () -> Unit, onDiscard: () -> Unit) {
     GlassScaffold(
         topBar = {
-            ScreenTitleBar(icon = TldhIcons.Close, iconDescription = "Verwerfen", title = "tl;dh", subtitle = title, onIcon = onDiscard)
+            ScreenTitleBar(icon = null, title = "tl;dh", subtitle = title)
         },
         bottomBar = {
             Column(
@@ -198,13 +199,16 @@ fun InterruptedScreen(title: String, onRetry: () -> Unit, onDiscard: () -> Unit)
             ) {
                 Icon(TldhIcons.Warning, contentDescription = null, tint = TldhColors.Danger, modifier = Modifier.size(28.dp))
             }
-            Text("Sprachnachricht unterbrochen", style = TldhType.Headline, modifier = Modifier.semantics { heading() })
+            Text(problem.headline, style = TldhType.Headline, modifier = Modifier.semantics { heading() })
+            Text(problem.message, style = TldhType.Body, color = TldhColors.TextMuted)
             Text(
-                "Die Erkennung wurde zweimal unterbrochen, bevor sie fertig war. " +
-                    "Soll tl;dh es noch einmal versuchen? Beim Verwerfen werden Audiokopie und Teiltranskript gelöscht, die Originaldatei bleibt unberührt.",
+                "Beim Verwerfen löscht tl;dh die Audiokopie und den erkannten Text. Die Originaldatei bleibt unberührt.",
                 style = TldhType.Body,
                 color = TldhColors.TextMuted
             )
+            problem.detail?.let { detail ->
+                Text("Technischer Grund: $detail", style = TldhType.Caption, color = TldhColors.TextMuted)
+            }
         }
     }
 }

@@ -98,6 +98,7 @@ private data class PlayingSnippet(val key: String, val label: String, val startM
 
 private const val MAX_CHECKS_SHOWN = 6
 private const val COLLAPSED_WORDS = 60
+private const val NO_PLAYBACK = "Anhören geht nicht: Die Audiokopie fehlt oder ist beschädigt."
 
 @Composable
 fun ResultScreen(
@@ -124,6 +125,7 @@ fun ResultScreen(
     }
     val summary = result.summary
     val transcription = result.transcription
+    val canPlay = transcription.pcmFile != null
 
     fun stop() {
         playJob?.cancel()
@@ -194,6 +196,7 @@ fun ResultScreen(
             if (transcription.words.isNotEmpty()) {
                 ChecksSection(
                     checks = summary.checks,
+                    canPlay = canPlay,
                     playingKey = playing?.key,
                     onPlay = { check -> play("check-${check.wordIndex}", check.word) }
                 )
@@ -214,6 +217,7 @@ fun ResultScreen(
                     transcript = transcript,
                     transcription = transcription,
                     markUncertain = markUncertain,
+                    canPlay = canPlay,
                     onWordTap = { index, word -> play("word-$index", word) }
                 )
             }
@@ -281,7 +285,7 @@ private fun TldrSection(summary: AudioSummary, markUncertain: Boolean) {
  * recognized with low confidence, each with a button to hear that moment.
  */
 @Composable
-private fun ChecksSection(checks: List<CriticalFinding>, playingKey: String?, onPlay: (CriticalFinding) -> Unit) {
+private fun ChecksSection(checks: List<CriticalFinding>, canPlay: Boolean, playingKey: String?, onPlay: (CriticalFinding) -> Unit) {
     Group {
         if (checks.isEmpty()) {
             IconRow(
@@ -305,11 +309,12 @@ private fun ChecksSection(checks: List<CriticalFinding>, playingKey: String?, on
                         modifier = Modifier.semantics { heading() }
                     )
                     Text("Diese Wörter können die Aussage ändern und sind unsicher erkannt.", style = TldhType.Small, color = TldhColors.TextMuted)
+                    if (!canPlay) Text(NO_PLAYBACK, style = TldhType.Small, color = TldhColors.TextMuted)
                 }
             }
             checks.take(MAX_CHECKS_SHOWN).forEach { check ->
                 GroupDivider(inset = 20.dp)
-                CheckRow(check, playing = playingKey == "check-${check.wordIndex}", onPlay = { onPlay(check) })
+                CheckRow(check, canPlay, playing = playingKey == "check-${check.wordIndex}", onPlay = { onPlay(check) })
             }
             if (checks.size > MAX_CHECKS_SHOWN) {
                 GroupDivider(inset = 20.dp)
@@ -325,7 +330,7 @@ private fun ChecksSection(checks: List<CriticalFinding>, playingKey: String?, on
 }
 
 @Composable
-private fun CheckRow(check: CriticalFinding, playing: Boolean, onPlay: () -> Unit) {
+private fun CheckRow(check: CriticalFinding, canPlay: Boolean, playing: Boolean, onPlay: () -> Unit) {
     val veryUnsure = check.word.confidence == ConfidenceLevel.SEHR_UNSICHER
     val word = cleanWord(check.word.text)
     Row(
@@ -350,7 +355,7 @@ private fun CheckRow(check: CriticalFinding, playing: Boolean, onPlay: () -> Uni
             }
             MarkedText(text = text, marks = marks, style = TldhType.Small, color = TldhColors.TextMuted)
         }
-        check.word.startMs?.let { start ->
+        check.word.startMs?.takeIf { canPlay }?.let { start ->
             PlayButton(time = UiText.timestamp(start), playing = playing, onClick = onPlay)
         }
     }
@@ -530,6 +535,7 @@ private fun TranscriptSection(
     transcript: String,
     transcription: TranscriptionOutcome,
     markUncertain: Boolean,
+    canPlay: Boolean,
     onWordTap: (Int, TranscriptWord) -> Unit
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -568,7 +574,7 @@ private fun TranscriptSection(
             style = TldhType.Transcript,
             maxLines = if (showAll || words.isNotEmpty()) Int.MAX_VALUE else 4,
             modifier = sizeModifier,
-            onMarkTap = { mark -> words.getOrNull(mark.tag)?.let { onWordTap(mark.tag, it) } }
+            onMarkTap = if (canPlay) { mark -> words.getOrNull(mark.tag)?.let { onWordTap(mark.tag, it) } } else null
         )
         val hasUncertain = remember(words) { words.any { it.confidence != ConfidenceLevel.SICHER } }
         if (markUncertain && hasUncertain) {
@@ -578,7 +584,7 @@ private fun TranscriptSection(
             ) {
                 LegendItem(word = "gepunktet", meaning = "unsicher", style = MarkStyle.Dotted)
                 LegendItem(word = "wellig", meaning = "sehr unsicher", style = MarkStyle.Wavy)
-                Text("Antippen spielt die Stelle ab", style = TldhType.Caption, color = TldhColors.TextMuted)
+                Text(if (canPlay) "Antippen spielt die Stelle ab" else NO_PLAYBACK, style = TldhType.Caption, color = TldhColors.TextMuted)
             }
         } else if (words.isNotEmpty() && markUncertain) {
             Text("Alle Wörter wurden sicher erkannt.", style = TldhType.Caption, color = TldhColors.TextMuted)

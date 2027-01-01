@@ -56,12 +56,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        engine.uiVisible = true
+        engine.onVisible()
         WorkNotifications.cancelFinished(this)
     }
 
     override fun onStop() {
-        engine.uiVisible = false
+        engine.onHidden()
         super.onStop()
     }
 

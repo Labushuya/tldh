@@ -17,6 +17,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dev.bitsbots.tldh.MainActivity
 import dev.bitsbots.tldh.R
+import dev.bitsbots.tldh.ui.TldhUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,11 +55,26 @@ class TldhWorkService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val engine = TldhEngine.get(this)
-        if (intent?.action == ACTION_CANCEL) engine.cancelWork()
+        if (intent?.action == ACTION_CANCEL) {
+            val voiceNote = intent.getBooleanExtra(EXTRA_VOICE_NOTE, true)
+            // In a new process this first waits for the job of the earlier run; the service stays
+            // until that job is ended.
+            scope.launch {
+                engine.cancelWork(voiceNote)
+                follow(engine)
+            }
+        } else {
+            follow(engine)
+        }
+        return START_NOT_STICKY
+    }
+
+    /** Shows the running work until nothing runs any more; stops at once if nothing does. */
+    private fun follow(engine: TldhEngine) {
         val status = engine.currentWork()
         if (status == null) {
             stop()
-            return START_NOT_STICKY
+            return
         }
         goForeground(status)
         if (observer == null) {
@@ -76,7 +92,6 @@ class TldhWorkService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY
     }
 
     /** Android 15+: the system ends long foreground work after its daily budget. */
@@ -135,6 +150,9 @@ class TldhWorkService : Service() {
 
     companion object {
         const val ACTION_CANCEL = "dev.bitsbots.tldh.action.CANCEL_WORK"
+
+        /** Whether the notification with "Abbrechen" was about a voice note (false: a download). */
+        const val EXTRA_VOICE_NOTE = "dev.bitsbots.tldh.extra.VOICE_NOTE"
         private const val TAG = "TldhWorkService"
         private const val MAX_WAKE_LOCK_MS = 60L * 60L * 1000L
         private const val NOTIFY_INTERVAL_MS = 500L
@@ -177,19 +195,24 @@ object WorkNotifications {
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setContentIntent(openApp(context))
-            .addAction(0, "Abbrechen", cancel(context))
+            .addAction(0, "Abbrechen", cancel(context, voiceNote = status.transcribing))
             .build()
 
     /** Posted only while the user is outside the app; carries no content of the voice note. */
-    fun notifyFinished(context: Context, success: Boolean) {
+    fun notifyFinished(context: Context, outcome: TldhUiState) {
         val manager = context.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return
         ensureChannels(context)
+        val (title, text) = when (outcome) {
+            is TldhUiState.Result -> "Zusammenfassung fertig" to "Antippen, um die Sprachnachricht zu lesen."
+            TldhUiState.NeedsModel -> "Sprachnachricht wartet" to "Antippen, um die Erkennung einzurichten."
+            else -> "Das hat nicht geklappt" to "Antippen für Details."
+        }
         val notification = NotificationCompat.Builder(context, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_stat_tldh)
             .setColor(ContextCompat.getColor(context, R.color.tldh_accent))
-            .setContentTitle(if (success) "Zusammenfassung fertig" else "Das hat nicht geklappt")
-            .setContentText(if (success) "Antippen, um die Sprachnachricht zu lesen." else "Antippen für Details.")
+            .setContentTitle(title)
+            .setContentText(text)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setContentIntent(openApp(context))
@@ -208,10 +231,12 @@ object WorkNotifications {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
-    private fun cancel(context: Context): PendingIntent = PendingIntent.getService(
+    private fun cancel(context: Context, voiceNote: Boolean): PendingIntent = PendingIntent.getService(
         context,
         1,
-        Intent(context, TldhWorkService::class.java).setAction(TldhWorkService.ACTION_CANCEL),
+        Intent(context, TldhWorkService::class.java)
+            .setAction(TldhWorkService.ACTION_CANCEL)
+            .putExtra(TldhWorkService.EXTRA_VOICE_NOTE, voiceNote),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 }

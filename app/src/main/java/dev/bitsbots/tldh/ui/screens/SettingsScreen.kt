@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,22 +95,16 @@ fun SettingsScreen(
         }
     }
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    onDeleteModels()
-                }) { Text("Löschen", color = TldhColors.Danger, style = TldhType.Label) }
+        ConfirmDialog(
+            title = "Modelle löschen?",
+            text = "Für die nächste Sprachnachricht lädt tl;dh das Modell dann neu herunter.",
+            confirm = "Löschen",
+            dismiss = "Abbrechen",
+            onConfirm = {
+                confirmDelete = false
+                onDeleteModels()
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("Abbrechen", color = TldhColors.Text, style = TldhType.Label) }
-            },
-            title = { Text("Modelle löschen?", style = TldhType.Title) },
-            text = { Text("Für die nächste Sprachnachricht lädt tl;dh das Modell dann neu herunter.", style = TldhType.Body) },
-            containerColor = TldhColors.SurfaceRaised,
-            titleContentColor = TldhColors.Text,
-            textContentColor = TldhColors.TextMuted
+            onDismiss = { confirmDelete = false }
         )
     }
 }
@@ -345,7 +337,7 @@ private fun PrivacySection() {
         Group {
             IconRow(icon = TldhIcons.Phone, title = "Verarbeitung nur auf dem Handy", subtitle = "Internet nur für Modell-Download und Updates")
             GroupDivider()
-            IconRow(icon = TldhIcons.Trash, title = "Audio und Transkript werden gelöscht", subtitle = "beim Schließen des Ergebnisses, spätestens beim nächsten Start")
+            IconRow(icon = TldhIcons.Trash, title = "Audio und Transkript werden gelöscht", subtitle = "beim Schließen des Ergebnisses; nach 24 Stunden beim nächsten Öffnen von tl;dh")
             GroupDivider()
             IconRow(icon = TldhIcons.NoAccount, title = "Kein Konto, keine Analyse", subtitle = "Kein Tracking, keine Werbung, keine Cloud")
         }

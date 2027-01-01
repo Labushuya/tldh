@@ -124,7 +124,7 @@ class ResultScreenStressTest {
             headerProbeBytes = 0,
             validation = AudioValidation(accepted = true, rejectReasons = emptyList(), warnings = emptyList())
         )
-        val summary = RuleBasedSummaryEngine().summarize(metadata, outcome)
+        val summary = RuleBasedSummaryEngine().summarize(metadata, outcome, receivedAtMs = System.currentTimeMillis())
         return TldhUiState.Result(summary, outcome, "Sprachnachricht", "WhatsApp · 4:45 min · in 61 s transkribiert")
     }
 

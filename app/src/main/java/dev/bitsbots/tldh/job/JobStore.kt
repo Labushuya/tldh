@@ -8,6 +8,9 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
+/** tl;dh's own files could not be written, e.g. because the storage is full. */
+class JobStorageException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
 /** One recovered job and what the app should do with it. */
 class Recovery(val record: JobRecord, val action: RecoveryAction)
 
@@ -26,12 +29,19 @@ class JobStore(
 
     fun pcmFileOf(id: String): File = File(dirOf(id), PCM_NAME)
 
+    /** Creates the job folder with its first state, or leaves nothing behind and throws. */
     fun create(origin: String, title: String, subtitle: String): JobRecord {
         root.mkdirs()
         val id = UUID.randomUUID().toString()
-        check(dirOf(id).mkdirs()) { "Auftragsordner konnte nicht angelegt werden." }
-        return JobRecord(id = id, status = JobStatus.PREPARING, createdAtMs = clock(), origin = origin, title = title, subtitle = subtitle)
-            .also { write(it) }
+        if (!dirOf(id).mkdirs()) throw JobStorageException("Auftragsordner konnte nicht angelegt werden.")
+        val record = JobRecord(id = id, status = JobStatus.PREPARING, createdAtMs = clock(), origin = origin, title = title, subtitle = subtitle)
+        try {
+            write(record)
+        } catch (error: Exception) {
+            discard(id)
+            throw error
+        }
+        return record
     }
 
     /**
@@ -40,18 +50,22 @@ class JobStore(
      */
     fun write(record: JobRecord) {
         val dir = dirOf(record.id)
-        if (!dir.isDirectory) throw IOException("Auftrag ist bereits beendet.")
-        val tmp = File(dir, STATE_TMP).toPath()
-        FileOutputStream(tmp.toFile()).use { out ->
-            out.write(JobCodec.encode(record).toByteArray(Charsets.UTF_8))
-            out.flush()
-            out.fd.sync()
-        }
-        val target = File(dir, STATE_NAME).toPath()
+        if (!dir.isDirectory) throw JobStorageException("Auftrag ist bereits beendet.")
         try {
-            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+            val tmp = File(dir, STATE_TMP).toPath()
+            FileOutputStream(tmp.toFile()).use { out ->
+                out.write(JobCodec.encode(record).toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+            val target = File(dir, STATE_NAME).toPath()
+            try {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (error: IOException) {
+            throw JobStorageException("Auftrag konnte nicht gespeichert werden.", error)
         }
     }
 

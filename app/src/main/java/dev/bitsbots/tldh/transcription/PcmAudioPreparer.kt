@@ -6,11 +6,13 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import dev.bitsbots.tldh.job.JobFileGuard
+import dev.bitsbots.tldh.job.JobStorageException
 import dev.bitsbots.tldh.job.JobStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.floor
@@ -54,7 +56,13 @@ internal class PcmAudioPreparer(
 
             val decodedMono = decodeMonoPcm16(extractor, decoder, durationMs)
             val sampleRate = currentSampleRate ?: inputFormat.optionalInt(MediaFormat.KEY_SAMPLE_RATE, TARGET_SAMPLE_RATE)
-            writeResampled16kMono(decodedMono, sampleRate, output)
+            check(decodedMono.isNotEmpty()) { "Audio konnte nicht dekodiert werden (keine PCM-Daten)." }
+            try {
+                writeResampled16kMono(decodedMono, sampleRate, output)
+            } catch (error: IOException) {
+                // Reading the shared file also throws IOException; this one means our own storage.
+                throw JobStorageException("Arbeitskopie konnte nicht gespeichert werden.", error)
+            }
 
             PreparedPcmAudio(file = output, durationMs = durationMs)
         } finally {
@@ -148,7 +156,6 @@ internal class PcmAudioPreparer(
     }
 
     private fun writeSamples(samples: ShortArray, inputSampleRate: Int, stream: FileOutputStream) {
-        if (samples.isEmpty()) return
         if (inputSampleRate == TARGET_SAMPLE_RATE) {
             val bytes = ByteArray(samples.size * 2)
             var offset = 0

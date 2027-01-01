@@ -2,6 +2,7 @@ package dev.bitsbots.tldh.transcription
 
 import android.content.Context
 import dev.bitsbots.tldh.job.JobFileGuard
+import dev.bitsbots.tldh.job.JobStorageException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -10,6 +11,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -36,13 +38,20 @@ data class WhisperRunResult(
     val elapsedMs: Long
 )
 
+/** whisper-cli ended with an error. Exit codes above 128 mean it was killed by a signal. */
+class WhisperExitException(val exitCode: Int, message: String) : IllegalStateException(message)
+
+class WhisperTimeoutException(message: String) : IllegalStateException(message)
+
 /**
  * Runs whisper-cli as a child process per audio. A native crash or hang only ends this run, and
  * cancelling the coroutine destroys the process. The full JSON output carries per-token
  * probabilities and timestamps; a plain-text output is written alongside as a fallback.
  *
  * Everything written into [workDir] (the WAV input, whisper's outputs) is removed in the finally
- * block, also when the WAV could not be written or the process could not be started.
+ * block, also when the WAV could not be written or the process could not be started. Each run uses
+ * its own file names: if the app died and its child process is still writing, it cannot mix its
+ * output into the run that continues the job. Files of such an earlier run are removed first.
  */
 class WhisperCliTranscriber(private val runtime: WhisperRuntime) {
     suspend fun transcribe(
@@ -57,8 +66,11 @@ class WhisperCliTranscriber(private val runtime: WhisperRuntime) {
         onProgress: (Int) -> Unit
     ): WhisperRunResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
-        val wav = File(workDir, "tldh-whisper-input.wav")
-        val outputBase = File(workDir, "tldh-whisper-output")
+        val run = UUID.randomUUID()
+        val wav = File(workDir, "$RUN_FILE_PREFIX$run.wav")
+        val outputBase = File(workDir, "$RUN_FILE_PREFIX$run")
+        workDir.listFiles { file -> file.name.startsWith(RUN_FILE_PREFIX) }.orEmpty()
+            .forEach { JobFileGuard.delete(workDir, it) }
         var process: Process? = null
         try {
             WavWriter.writePcm16Mono(pcmFile, wav, sampleRate)
@@ -105,14 +117,14 @@ class WhisperCliTranscriber(private val runtime: WhisperRuntime) {
             val timeoutMs = maxOf(10L * 60_000L, (audioDurationMs ?: 0L) * 10L)
             val finished = runInterruptible { proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS) }
             if (!finished) {
-                throw IllegalStateException("Transkription nach ${timeoutMs / 60_000} min abgebrochen (Zeitlimit).")
+                throw WhisperTimeoutException("Transkription nach ${timeoutMs / 60_000} min abgebrochen (Zeitlimit).")
             }
             stderrReader.join(2_000)
             stdoutReader.join(2_000)
             val exitCode = proc.exitValue()
             if (exitCode != 0) {
                 val tail = synchronized(stderrTail) { stderrTail.takeLast(4).joinToString(" | ") }
-                throw IllegalStateException("whisper.cpp beendet mit Code $exitCode${if (tail.isNotBlank()) ": $tail" else ""}")
+                throw WhisperExitException(exitCode, "whisper.cpp beendet mit Code $exitCode${if (tail.isNotBlank()) ": $tail" else ""}")
             }
 
             val jsonFile = File("${outputBase.absolutePath}.json")
@@ -121,6 +133,9 @@ class WhisperCliTranscriber(private val runtime: WhisperRuntime) {
             val transcript = segments?.joinToString(" ") { it.text }?.takeIf { it.isNotBlank() }
                 ?: File("${outputBase.absolutePath}.txt").takeIf { it.isFile }?.readText()
                 ?: ""
+            // whisper-cli also ends with code 0 when it could not write its output, e.g. on a full disk.
+            // That is a failed run, not a voice note without speech.
+            if (segments == null && transcript.isBlank()) throw JobStorageException("whisper.cpp konnte sein Ergebnis nicht schreiben.")
             WhisperRunResult(
                 transcript = transcript.replace(Regex("\\s+"), " ").trim(),
                 segments = segments.orEmpty(),
@@ -128,10 +143,19 @@ class WhisperCliTranscriber(private val runtime: WhisperRuntime) {
                 elapsedMs = System.currentTimeMillis() - started
             )
         } finally {
-            process?.let { if (it.isAlive) it.destroyForcibly() }
+            process?.let {
+                it.destroyForcibly()
+                // Gone before its files are removed, so it cannot write new ones afterwards.
+                runCatching { it.waitFor(KILL_WAIT_SECONDS, TimeUnit.SECONDS) }
+            }
             listOf(wav, File("${outputBase.absolutePath}.json"), File("${outputBase.absolutePath}.txt"))
                 .forEach { JobFileGuard.delete(workDir, it) }
         }
+    }
+
+    private companion object {
+        const val RUN_FILE_PREFIX = "tldh-whisper-"
+        const val KILL_WAIT_SECONDS = 2L
     }
 }
 
