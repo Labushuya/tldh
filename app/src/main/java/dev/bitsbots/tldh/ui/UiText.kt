@@ -1,5 +1,8 @@
 package dev.bitsbots.tldh.ui
 
+import dev.bitsbots.tldh.transcription.SpeechGap
+import dev.bitsbots.tldh.transcription.TranscriptWord
+import dev.bitsbots.tldh.transcription.wordsBefore
 import java.util.Locale
 
 /** Where the audio came from: shared into tl;dh (WhatsApp) or picked with "Audiodatei öffnen". */
@@ -10,6 +13,7 @@ data class MarkSpan(val start: Int, val end: Int, val strong: Boolean)
 
 /** Pure text formatting for the screens, kept free of Android types so it is unit-testable. */
 object UiText {
+    private const val MAX_IGNORED_RISE_SECONDS = 10
     private val whatsAppName = Regex("""^(PTT|AUD)-\d{8}-WA\d+""", RegexOption.IGNORE_CASE)
 
     fun title(origin: AudioOrigin): String = when (origin) {
@@ -41,10 +45,36 @@ object UiText {
         return "%d:%02d".format(Locale.GERMANY, seconds / 60, seconds % 60)
     }
 
+    /** "0:42–1:03", whole seconds that contain all of the gap. */
+    fun timeRange(gap: SpeechGap): String = "${timestamp(gap.startMs)}–${timestamp(gap.endMs + 999)}"
+
+    /** "21 s" or "2:05 min" */
+    fun gapLength(ms: Long): String {
+        val seconds = ((ms + 500) / 1000).coerceAtLeast(1)
+        return if (seconds < 60) "$seconds s" else "%d:%02d min".format(Locale.GERMANY, seconds / 60, seconds % 60)
+    }
+
+    /** Says first that the text has holes, when a lot of it is missing. */
+    fun missingHint(gaps: List<SpeechGap>, hasText: Boolean): String =
+        if (hasText) {
+            "Nicht alles verstanden: Etwa ${gapLength(gaps.sumOf { it.durationMs })} fehlen. Die Zusammenfassung kann unvollständig sein."
+        } else {
+            "Hier wird gesprochen, aber nichts davon wurde verstanden."
+        }
+
+    /** The transcript for copying, with every place named where speech has no text. */
+    fun transcriptWithGaps(transcript: String, words: List<TranscriptWord>, gaps: List<SpeechGap>): String {
+        if (gaps.isEmpty()) return transcript
+        val before = gaps.groupBy { it.wordsBefore(words) }
+        return (0..words.size).flatMap { index ->
+            before[index].orEmpty().map { "[${timeRange(it)} nicht verstanden]" } + listOfNotNull(words.getOrNull(index)?.text)
+        }.joinToString(" ")
+    }
+
     /** "in 21 s transkribiert" / "in 1:05 min transkribiert". */
     fun transcribedIn(ms: Long?): String? {
         if (ms == null || ms <= 0L) return null
-        val seconds = (ms + 500L) / 1000L
+        val seconds = ((ms + 500L) / 1000L).coerceAtLeast(1L)
         return if (seconds < 60) "in $seconds s transkribiert" else "in %d:%02d min transkribiert".format(Locale.GERMANY, seconds / 60, seconds % 60)
     }
 
@@ -54,6 +84,13 @@ object UiText {
         val remainingMs = elapsedMs * (100 - progress) / progress
         return ((remainingMs + 999L) / 1000L).toInt()
     }
+
+    /**
+     * The remaining time to show next. The speed differs from piece to piece; a small rise of the
+     * estimate is left out, so the time does not jump up and down while it runs out.
+     */
+    fun steadyRemaining(shown: Int?, estimate: Int?): Int? =
+        if (shown != null && estimate != null && estimate - shown in 1..MAX_IGNORED_RISE_SECONDS) shown else estimate
 
     fun remainingText(seconds: Int?): String = when {
         seconds == null -> "Läuft komplett auf deinem Handy."

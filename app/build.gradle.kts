@@ -13,21 +13,29 @@ val appVersionCode = ((findProperty("VERSION_CODE") as String?)
     ?: System.getenv("VERSION_CODE")
     ?: "706").toInt()
 
-/** NDK used to cross-compile whisper.cpp; CI installs exactly this version via sdkmanager. */
-val whisperNdkVersion = "27.2.12479018"
+/** NDK used to cross-compile whisper.cpp and TinyASR; CI installs exactly this version via sdkmanager. */
+val nativeNdkVersion = "27.2.12479018"
 
 /**
- * Cross-compiles whisper.cpp's `whisper-cli` for arm64-v8a via scripts/build-whisper-android.sh and
- * stages the variants as lib/arm64-v8a/libwhisper_cli*.so. The script pins the whisper.cpp tag and
- * commit and skips the build when its outputs are already current.
+ * Cross-compiles a recognizer's command line program for arm64-v8a with a script and stages it as
+ * lib/arm64-v8a/lib*.so. The scripts pin the source commit and skip the build when their outputs are
+ * already current.
  */
-abstract class BuildWhisperCli : DefaultTask() {
+abstract class BuildNativeCli : DefaultTask() {
     @get:Inject
     abstract val execOperations: ExecOperations
+
+    @get:Inject
+    abstract val fileSystemOperations: FileSystemOperations
 
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val script: RegularFileProperty
+
+    /** Files of this repository the script builds from, besides itself. */
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
 
     @get:Input
     abstract val ndkDir: Property<String>
@@ -40,24 +48,35 @@ abstract class BuildWhisperCli : DefaultTask() {
 
     @TaskAction
     fun build() {
+        // The script keeps its result in the work folder. Gradle empties the output folder of a task it
+        // has not run yet, and with it what a CI cache has restored there.
+        val built = workDir.dir("jniLibs").get()
         execOperations.exec {
             commandLine(
                 "bash",
                 script.get().asFile.absolutePath,
                 ndkDir.get(),
-                outputDir.get().asFile.absolutePath,
+                built.asFile.absolutePath,
                 workDir.get().asFile.absolutePath
             )
+        }
+        fileSystemOperations.sync {
+            from(built)
+            into(outputDir)
         }
     }
 }
 
-val buildWhisperCli = tasks.register<BuildWhisperCli>("buildWhisperCli") {
-    script.set(rootProject.layout.projectDirectory.file("scripts/build-whisper-android.sh"))
-    ndkDir.set(androidComponents.sdkComponents.sdkDirectory.map { it.dir("ndk/$whisperNdkVersion").asFile.absolutePath })
-    workDir.set(layout.buildDirectory.dir("whisper-native/work"))
-    outputDir.set(layout.buildDirectory.dir("whisper-native/jniLibs"))
+fun registerNativeBuild(task: String, scriptName: String, dir: String, sourceDir: String? = null) = tasks.register<BuildNativeCli>(task) {
+    script.set(rootProject.layout.projectDirectory.file("scripts/$scriptName"))
+    sourceDir?.let { sources.from(rootProject.layout.projectDirectory.dir(it)) }
+    ndkDir.set(androidComponents.sdkComponents.sdkDirectory.map { it.dir("ndk/$nativeNdkVersion").asFile.absolutePath })
+    workDir.set(layout.buildDirectory.dir("$dir/work"))
+    outputDir.set(layout.buildDirectory.dir("$dir/jniLibs"))
 }
+
+val buildWhisperCli = registerNativeBuild("buildWhisperCli", "build-whisper-android.sh", "whisper-native")
+val buildTinyasrCli = registerNativeBuild("buildTinyasrCli", "build-tinyasr-android.sh", "tinyasr-native", "native/tinyasr-cli")
 val releaseKeystoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
 
 val githubRepositoryRaw = (findProperty("GITHUB_REPOSITORY") as String?)
@@ -143,17 +162,21 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
         jniLibs {
-            // whisper-cli is an executable, not a loadable library: it must be extracted to disk on
-            // install; it is stripped by the build script, so AGP's own strip step must leave it alone.
+            // The recognizers are executables, not loadable libraries: they must be extracted to disk on
+            // install; their builds strip them, so AGP's own strip step must leave them alone.
             useLegacyPackaging = true
-            keepDebugSymbols += "**/libwhisper_cli*.so"
+            keepDebugSymbols += setOf("**/libwhisper_cli*.so", "**/libtinyasr_cli.so")
         }
     }
+
+    // The license texts belong in the APK; the settings show them.
+    sourceSets.getByName("main").assets.directories.add("../licenses")
 }
 
 androidComponents {
     onVariants { variant ->
-        variant.sources.jniLibs?.addGeneratedSourceDirectory(buildWhisperCli, BuildWhisperCli::outputDir)
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(buildWhisperCli, BuildNativeCli::outputDir)
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(buildTinyasrCli, BuildNativeCli::outputDir)
     }
 }
 

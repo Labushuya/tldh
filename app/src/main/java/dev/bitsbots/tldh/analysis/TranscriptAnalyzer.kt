@@ -1,6 +1,9 @@
 package dev.bitsbots.tldh.analysis
 
+import dev.bitsbots.tldh.transcription.ConfidenceLevel
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
+import dev.bitsbots.tldh.transcription.wordsBefore
 import java.util.Locale
 import kotlin.math.sqrt
 
@@ -9,10 +12,12 @@ data class TranscriptAnalysis(
     val questions: List<String>,
     val datesAndNumbers: List<String>,
     val tasks: List<String>,
-    /** Uncertain meaning-critical words, most uncertain first. */
+    /** Uncertain meaning-critical words, see [CriticalWordDetector.uncertain]. */
     val checks: List<CriticalFinding>,
     /** All sentences in transcript order, used by [ReplySuggester]. */
-    val sentences: List<String> = emptyList()
+    val sentences: List<String> = emptyList(),
+    /** How sure the least sure word is, for those [datesAndNumbers] with an unsure one. */
+    val unsurePhrases: Map<String, ConfidenceLevel> = emptyMap()
 )
 
 /**
@@ -52,9 +57,10 @@ object TranscriptAnalyzer {
         "wochen", "woche", "monate", "monat", "jahre", "jahr", "mal", "abend", "abends", "früh", "morgen", "mittag"
     )
 
-    fun analyze(words: List<TranscriptWord>): TranscriptAnalysis {
+    /** [gaps]: speech the recognition left out; nothing is joined across it. */
+    fun analyze(words: List<TranscriptWord>, gaps: List<SpeechGap> = emptyList()): TranscriptAnalysis {
         if (words.isEmpty()) return TranscriptAnalysis("", emptyList(), emptyList(), emptyList(), emptyList())
-        val sentences = SentenceSplitter.split(words)
+        val sentences = SentenceSplitter.split(words, gaps)
         val findings = CriticalWordDetector.findAll(words, sentences)
 
         val questions = mutableListOf<String>()
@@ -68,13 +74,15 @@ object TranscriptAnalyzer {
             }
         }
 
+        val phrases = dateAndNumberPhrases(words, findings, gaps)
         return TranscriptAnalysis(
             tldr = tldr(sentences, words, findings),
             questions = questions.distinct().take(3),
-            datesAndNumbers = dateAndNumberPhrases(words, findings).take(5),
+            datesAndNumbers = phrases.keys.take(5),
             tasks = tasks.distinct().take(3),
             checks = CriticalWordDetector.uncertain(findings),
-            sentences = sentences.map { it.text.trim() }
+            sentences = sentences.map { it.text.trim() },
+            unsurePhrases = phrases.filterValues { it != ConfidenceLevel.SICHER }
         )
     }
 
@@ -128,11 +136,20 @@ object TranscriptAnalyzer {
         return if (text.length <= TLDR_MAX_CHARS) text else text.take(TLDR_MAX_CHARS - 1).trimEnd() + "…"
     }
 
-    /** Grows each time/number word into a short phrase such as "am Samstag um 17 Uhr" or "20 Euro". */
-    private fun dateAndNumberPhrases(words: List<TranscriptWord>, findings: List<CriticalFinding>): List<String> {
+    /**
+     * Grows each time/number word into a short phrase such as "am Samstag um 17 Uhr" or "20 Euro", with
+     * the confidence of its least sure word.
+     */
+    private fun dateAndNumberPhrases(
+        words: List<TranscriptWord>,
+        findings: List<CriticalFinding>,
+        gaps: List<SpeechGap>
+    ): Map<String, ConfidenceLevel> {
+        val cuts = gaps.map { it.wordsBefore(words) }.toSet()
+        fun isLast(i: Int) = endsSentence(words[i].text) || i + 1 in cuts
         val anchors = findings.filter { it.category == CriticalCategory.ZEIT || it.category == CriticalCategory.ZAHL }.map { it.wordIndex }.toSet()
         fun token(i: Int) = Tokens.normalize(words[i].text)
-        val phrases = mutableListOf<String>()
+        val phrases = linkedMapOf<String, ConfidenceLevel>()
         var previousEnd = -1
         var index = 0
         while (index < words.size) {
@@ -141,25 +158,26 @@ object TranscriptAnalyzer {
                 continue
             }
             var start = index
-            while (start - 1 > previousEnd && !endsSentence(words[start - 1].text) && token(start - 1) in phraseLeft) start--
+            while (start - 1 > previousEnd && !isLast(start - 1) && token(start - 1) in phraseLeft) start--
             var end = index
-            while (end < words.lastIndex && !endsSentence(words[end].text)) {
+            while (end < words.lastIndex && !isLast(end)) {
                 val next = end + 1
                 end = when {
                     next in anchors || token(next) in phraseRight -> next
                     // Bridge "Samstag um 17": a preposition followed by another time/number word.
-                    token(next) in phraseLeft && next + 1 in anchors && !endsSentence(words[next].text) -> next + 1
+                    token(next) in phraseLeft && next + 1 in anchors && !isLast(next) -> next + 1
                     else -> break
                 }
             }
-            phrases += (start..end).joinToString(" ") { words[it].text }.trimEnd(',', '.', '!', '?', ';', ':')
+            val phrase = (start..end).joinToString(" ") { words[it].text }.trimEnd(',', '.', '!', '?', ';', ':')
+            val confidence = (start..end).maxOf { words[it].confidence }
+            phrases[phrase] = phrases[phrase]?.let { maxOf(it, confidence) } ?: confidence
             previousEnd = end
             index = end + 1
         }
-        val unique = phrases.distinct()
         // Drop a phrase that is already part of a longer one ("Samstag" next to "am Samstag um 17 Uhr").
-        return unique.filter { phrase ->
-            unique.none { other -> other != phrase && " ${other.lowercase(Locale.GERMAN)} ".contains(" ${phrase.lowercase(Locale.GERMAN)} ") }
+        return phrases.filterKeys { phrase ->
+            phrases.keys.none { other -> other != phrase && " ${other.lowercase(Locale.GERMAN)} ".contains(" ${phrase.lowercase(Locale.GERMAN)} ") }
         }
     }
 

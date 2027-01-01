@@ -1,0 +1,16 @@
+[package]
+name = "tinyasr-cli"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# scripts/build-tinyasr-android.sh puts the pinned, patched TinyASR sources next to a copy of this folder.
+[dependencies]
+tinyasr = { path = "../tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

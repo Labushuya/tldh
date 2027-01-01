@@ -57,8 +57,29 @@ jobs:
             app/build/whisper-native/work/stamp
           key: whisper-native-${{ hashFiles('scripts/build-whisper-android.sh') }}
 
+      - name: Cache TinyASR Android build
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/build/tinyasr-native/work/jniLibs
+            app/build/tinyasr-native/work/stamp
+          key: tinyasr-native-${{ hashFiles('scripts/build-tinyasr-android.sh', 'native/tinyasr-cli/**') }}
+
+      - name: Cache the TinyASR model for the test run
+        uses: actions/cache@v4
+        with:
+          path: app/build/tinyasr-test/model
+          # The revision in RecognitionModels.kt. The test checks the files and loads them again if they differ.
+          key: tinyasr-model-0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
+
+      - name: Test TinyASR on this computer
+        run: bash scripts/test-tinyasr.sh app/build/tinyasr-test/work app/build/tinyasr-test/model
+
       - name: Run lint, unit tests and debug build
         run: bash scripts/gradle.sh lintDebug testDebugUnitTest assembleDebug
+
+      - name: Check TinyASR in the APK
+        run: python3 scripts/check-tinyasr-in-apk.py app/build/outputs/apk/debug/*.apk
 
       - name: Collect debug APK
         if: success()
@@ -174,6 +195,15 @@ jobs:
             app/build/whisper-native/work/stamp
           key: whisper-native-${{ hashFiles('scripts/build-whisper-android.sh') }}
 
+      - name: Cache TinyASR Android build
+        if: steps.existing.outputs.exists != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/build/tinyasr-native/work/jniLibs
+            app/build/tinyasr-native/work/stamp
+          key: tinyasr-native-${{ hashFiles('scripts/build-tinyasr-android.sh', 'native/tinyasr-cli/**') }}
+
       - name: Decode release keystore
         if: steps.existing.outputs.exists != 'true'
         env:
@@ -195,6 +225,10 @@ jobs:
             -PVERSION_NAME="${{ steps.version.outputs.version }}" \
             -PVERSION_CODE="${{ steps.version.outputs.version_code }}" \
             assembleRelease
+
+      - name: Check TinyASR in the release APK
+        if: steps.existing.outputs.exists != 'true'
+        run: python3 scripts/check-tinyasr-in-apk.py app/build/outputs/apk/release/*.apk
 
       - name: Collect SemVer APK and checksums
         if: steps.existing.outputs.exists != 'true'

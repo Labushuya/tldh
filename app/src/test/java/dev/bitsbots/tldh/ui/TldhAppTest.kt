@@ -1,5 +1,6 @@
 package dev.bitsbots.tldh.ui
 
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,9 +9,13 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -26,8 +31,14 @@ import dev.bitsbots.tldh.MainActivity
 import dev.bitsbots.tldh.engine.EngineTestBase
 import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.job.JobStatus
+import dev.bitsbots.tldh.job.JobStore
+import dev.bitsbots.tldh.transcription.SpeechGap
+import dev.bitsbots.tldh.transcription.TinyAsrGerman
+import dev.bitsbots.tldh.transcription.TranscriptWord
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -36,6 +47,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowAudioTrack
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
 /** What the user sees and can do with a restored voice note, through the real activity. */
@@ -119,6 +132,159 @@ class TldhAppTest : EngineTestBase() {
     }
 
     @Test
+    fun setupOfANewInstallationProposesQuickWithItsSize() {
+        storedJob(JobStatus.READY)
+        removeModel()
+        inApp {
+            awaitText("Einmal einrichten")
+            compose.onNodeWithText("Laden und loslegen · 34 MB").assertIsDisplayed()
+            compose.onNode(hasText("Schnell") and isSelected()).assertExists()
+            compose.onNodeWithText("34 MB Download, einmalig", substring = true).assertExists()
+            assertNull(engine.models.value.download)
+        }
+    }
+
+    @Test
+    fun setupAfterTheStartedModelWasDeletedGoesOnWithTheInstalledOne() {
+        storedJob(JobStatus.TRANSCRIBING, attempts = 1, modelId = TinyAsrGerman.id)
+        inApp {
+            awaitText("Erkennung wählen")
+            compose.onNode(hasText("Ausgewogen") and isSelected()).assertExists()
+            compose.onNodeWithText("Verwenden und loslegen").performClick()
+            awaitUi { state is TldhUiState.Result }
+        }
+    }
+
+    @Test
+    fun aRecognitionThatFailsCanBeReplacedByAnotherOne() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(TinyAsrGerman)
+        killProcess()
+        quickOutput(QUICK_WORDS)
+        storedJob(JobStatus.READY)
+        inApp { activity ->
+            awaitText("Erkennung abgebrochen")
+            listOf("Erneut versuchen", "Andere Erkennung wählen", "Verwerfen").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+            compose.onNodeWithText("Andere Erkennung wählen").performClick()
+            awaitText("Verwenden und loslegen")
+            compose.onNode(hasText("Ausgewogen") and isSelected()).assertExists()
+            compose.onNodeWithText("Genau").assertExists()
+            compose.onNodeWithText("Schnell").assertDoesNotExist()
+
+            // Back leads to the question and deletes nothing.
+            activity.back()
+            awaitText("Erneut versuchen")
+            compose.onNodeWithText("Andere Erkennung wählen").performClick()
+            awaitText("Verwenden und loslegen")
+            compose.onNodeWithContentDescription("Schließen").performClick()
+            awaitText("Erneut versuchen")
+            assertEquals(JobStatus.TRANSCRIBING, onDisk().status)
+
+            compose.onNodeWithText("Andere Erkennung wählen").performClick()
+            awaitText("Verwenden und loslegen")
+            compose.onNodeWithText("Verwenden und loslegen").performClick()
+            awaitUi { (state as? TldhUiState.Result)?.transcription?.transcript == "Hallo Welt" }
+        }
+    }
+
+    @Test
+    fun damagedFilesAreNamedAndOfferedForANewDownload() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(TinyAsrGerman)
+        killProcess()
+        damageModel(TinyAsrGerman)
+        quickOutput(QUICK_DONE)
+        storedJob(JobStatus.READY)
+        inApp {
+            awaitText("Erkennung beschädigt")
+            compose.onNodeWithText("Neu laden · 34 MB").assertIsDisplayed()
+            compose.onNodeWithText("Andere Erkennung wählen").assertIsDisplayed()
+            compose.onNodeWithText("Erneut versuchen").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun theSettingsShowAHalfLoadedModelAndDeleteIt() {
+        installModel(TinyAsrGerman)
+        assertTrue(modelFile(TinyAsrGerman, TinyAsrGerman.voiceActivity).delete())
+        inApp {
+            awaitText("So geht's")
+            compose.onNodeWithContentDescription("Einstellungen").performClick()
+            awaitText("Ungenutzte löschen")
+            compose.onNodeWithText("Nicht vollständig geladen · 37 MB belegt", substring = true).assertExists()
+            compose.onNodeWithText("97 MB").assertExists()
+            compose.onNodeWithText("Ungenutzte löschen").performScrollTo().performClick()
+            compose.onNodeWithText("„Schnell“ (nicht vollständig geladen) wird gelöscht, das macht 37 MB frei. „Ausgewogen“ bleibt.").assertIsDisplayed()
+            compose.onNodeWithText("Löschen").performClick()
+            awaitText("Modell löschen")
+            compose.onNodeWithText("Nicht geladen · 34 MB Download", substring = true).assertExists()
+        }
+    }
+
+    @Test
+    fun whisperUsersSeeTheOfferUntilTheyDeclineIt() {
+        inApp {
+            awaitText("Neu: Schnell")
+            compose.onNodeWithText("Ausgewogen · bereit").assertExists()
+            compose.onNodeWithText("Laden · 34 MB").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Nicht jetzt").performScrollTo().performClick()
+            compose.onNodeWithText("Neu: Schnell").assertDoesNotExist()
+            assertNull(engine.models.value.download)
+        }
+        inApp {
+            awaitText("So geht's")
+            compose.onNodeWithText("Neu: Schnell").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun afterSwitchingTheSettingsOfferToDeleteOnlyTheUnusedModel() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(TinyAsrGerman)
+        inApp {
+            awaitText("Schnell · bereit")
+            compose.onNodeWithContentDescription("Einstellungen").performClick()
+            awaitText("Ungenutzte löschen")
+            compose.onNodeWithText("Ungenutzte löschen").performScrollTo().performClick()
+            compose.onNodeWithText("„Ausgewogen“ wird gelöscht, das macht 60 MB frei. „Schnell“ bleibt.").assertIsDisplayed()
+            compose.onNodeWithText("Löschen").performClick()
+            awaitText("Modell löschen")
+            assertEquals(listOf(TinyAsrGerman), engine.models.value.installed)
+        }
+    }
+
+    @Test
+    fun settingsShowTheLicenseTexts() {
+        inApp {
+            awaitText("So geht's")
+            compose.onNodeWithContentDescription("Einstellungen").performClick()
+            awaitText("Lizenzen")
+            compose.onNodeWithText("Lizenzen").performScrollTo().performClick()
+            listOf("Silero VAD ·" to "Copyright (c) 2020-present Silero Team", "TinyASR · Apache" to "Apache License").forEach { (component, text) ->
+                compose.onNode(hasText(component, substring = true) and hasClickAction()).performScrollTo().performClick()
+                compose.onNode(hasText(text, substring = true) and hasAnyAncestor(isDialog()) and !hasText("·", substring = true)).assertExists()
+                compose.onNodeWithText("Schließen").performClick()
+            }
+        }
+    }
+
+    @Test
+    fun unsureTimesAreMarkedInTheKeyPointsAndAllChecksCanBeShown() {
+        removeModel()
+        installModel(TinyAsrGerman)
+        val words = (1..8).joinToString(",") { """{"text":"$it:30","start":0.1,"end":0.2,"p":0.3},{"text":"Uhr.","start":0.2,"end":0.3,"p":0.9}""" }
+        quickOutput("""{"type":"words","position":2.0,"words":[$words]}""", QUICK_DONE)
+        storedJob(JobStatus.READY)
+        inApp {
+            awaitText("8 Stellen prüfen")
+            compose.onAllNodes(hasText("„", substring = true) and hasText(":30“", substring = true)).assertCountEquals(6)
+            compose.onNodeWithText("Alle 8 Stellen anzeigen").performScrollTo().performClick()
+            compose.onAllNodes(hasText("„", substring = true) and hasText(":30“", substring = true)).assertCountEquals(8)
+            compose.onAllNodes(hasContentDescription("unsicher erkannt")).assertCountEquals(5)
+        }
+    }
+
+    @Test
     fun resultWithoutAudioCopyShowsTheTextAndSaysThatListeningIsOff() {
         storedJob(JobStatus.DONE, attempts = 1, withAudio = false)
         inApp {
@@ -135,6 +301,103 @@ class TldhAppTest : EngineTestBase() {
             awaitText("Kurz gesagt")
             assertTrue(compose.onAllNodes(playButtons).fetchSemanticsNodes().isNotEmpty())
             compose.onAllNodes(noPlayback).assertCountEquals(0)
+        }
+    }
+
+    /** A finished result with words only in some of the twelve seconds; every place of the recording sounds different. */
+    private fun storedResultWithGaps(vararg gaps: SpeechGap, wordsAt: List<Int>, withAudio: Boolean = true): ByteArray {
+        val pcm = ByteArray(12 * 32_000) { (it / 2 * 31 shr (it % 2 * 8)).toByte() }
+        val words = wordsAt.map { TranscriptWord(wordAt(it), it * 1_000L, it * 1_000L + 900, 0.95f) }
+        val job = storedJob(JobStatus.DONE, attempts = 1, pcm = pcm, withAudio = withAudio)
+        JobStore(jobs).write(job.copy(words = words, transcript = words.joinToString(" ") { it.text }, gaps = gaps.toList()))
+        return pcm
+    }
+
+    /** Without digits, or they would show up as numbers to check. */
+    private fun wordAt(second: Int) = "Wort${'A' + second}"
+
+    private fun top(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().positionInRoot.y
+
+    @Test
+    fun missingSpeechStandsInItsPlaceAndPlaysExactlyThatPart() {
+        val pcm = storedResultWithGaps(SpeechGap(3_000, 9_000), wordsAt = listOf(0, 1, 2, 9, 10, 11))
+        val heard = ByteArrayOutputStream()
+        val listener = ShadowAudioTrack.OnAudioDataWrittenListener { _, bytes, _ -> heard.write(bytes) }
+        ShadowAudioTrack.addAudioDataListener(listener)
+        try {
+            inApp {
+                awaitText("Nicht alles verstanden: Etwa 6 s fehlen. Die Zusammenfassung kann unvollständig sein.")
+                assertTrue(top("Nicht alles verstanden: Etwa 6 s fehlen. Die Zusammenfassung kann unvollständig sein.") < top("Kurz gesagt"))
+                compose.onNodeWithText("1 Stelle prüfen").assertExists()
+                compose.onNodeWithText("Hier wird gesprochen, aber der Text fehlt.").assertExists()
+                compose.onNodeWithText("Nicht verstanden").assertExists()
+                compose.onNodeWithText("Nichts Kritisches unsicher erkannt").assertDoesNotExist()
+
+                val row = "0:03–0:09 nicht verstanden · anhören"
+                assertTrue(top("WortA WortB WortC") < top(row) && top(row) < top("WortJ WortK WortL"))
+                compose.onNodeWithText(row).performScrollTo().performClick()
+                awaitText("0:03–0:09 nicht verstanden · stoppen")
+                assertArrayEquals(pcm.copyOfRange(3 * 32_000, 9 * 32_000), heard.toByteArray())
+                compose.onNodeWithText("0:03–0:09 nicht verstanden · stoppen").performClick()
+                awaitText(row)
+
+                heard.reset()
+                compose.onNode(playButtons).performScrollTo().performClick()
+                awaitUi { heard.size() > 0 }
+                assertArrayEquals(pcm.copyOfRange(3 * 32_000, 9 * 32_000), heard.toByteArray())
+            }
+        } finally {
+            ShadowAudioTrack.removeAudioDataListener(listener)
+        }
+    }
+
+    @Test
+    fun missingSpeechAtTheStartAndAtTheEndIsShownThereAndCopiedToo() {
+        storedResultWithGaps(SpeechGap(0, 2_000), SpeechGap(10_000, 12_000), wordsAt = (2..9).toList())
+        inApp { activity ->
+            awaitText("2 Stellen prüfen")
+            val words = (2..9).joinToString(" ") { wordAt(it) }
+            val transcript = compose.onAllNodesWithText(words).fetchSemanticsNodes().maxOf { it.positionInRoot.y }
+            assertTrue(top("0:00–0:02 nicht verstanden · anhören") < transcript)
+            assertTrue(top("0:10–0:12 nicht verstanden · anhören") > transcript)
+
+            compose.onNodeWithContentDescription("Alles kopieren").performClick()
+            var copied = ""
+            activity.onActivity { copied = it.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString() }
+            assertTrue(copied, copied.contains("Nicht verstanden\n- 0:00–0:02\n- 0:10–0:12\n"))
+            assertTrue(copied, copied.contains("Transkript\n[0:00–0:02 nicht verstanden] $words [0:10–0:12 nicht verstanden]\n"))
+        }
+    }
+
+    @Test
+    fun aShortGapInALongNoteIsListedButNotAnnouncedFirst() {
+        val job = storedJob(JobStatus.DONE, attempts = 1)
+        JobStore(jobs).write(job.copy(gaps = listOf(SpeechGap(1_500, 3_200)), pcmBytes = 300L * 32_000))
+        inApp {
+            // "nicht" is unsure in this result.
+            awaitText("2 Stellen prüfen")
+            compose.onNodeWithText("Hier fehlt Text, oder ein wichtiges Wort ist unsicher erkannt.").assertExists()
+            compose.onAllNodes(hasText("Nicht alles verstanden", substring = true)).assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun withoutTheAudioCopyAGapIsNamedButCannotBePlayed() {
+        storedResultWithGaps(SpeechGap(3_000, 9_000), wordsAt = listOf(0, 1, 2, 9, 10, 11), withAudio = false)
+        inApp {
+            awaitText("0:03–0:09 nicht verstanden")
+            compose.onNode(hasText("0:03–0:09 nicht verstanden") and hasClickAction()).assertDoesNotExist()
+            compose.onAllNodes(playButtons).assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun aResultWithoutMissingSpeechSaysNothingAboutIt() {
+        storedResultWithGaps(wordsAt = (0..11).toList())
+        inApp {
+            awaitText("Nichts Kritisches unsicher erkannt")
+            compose.onAllNodes(hasText("nicht verstanden", substring = true, ignoreCase = true)).assertCountEquals(0)
+            compose.onNodeWithText("Alle Wörter wurden sicher erkannt.").assertExists()
         }
     }
 

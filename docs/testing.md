@@ -7,7 +7,14 @@
 - `engine/TldhEngineTest` runs the real engine on Robolectric (test-only dependency) with real files and a child process that stands in for whisper-cli: failures and retries, restart in every job state, crash loops, 24 hours, cancelling in every phase, first use without a model, untouched original.
 - `ui/TldhAppTest` opens the real activity: back gesture, setup, failure and result screens of a restored voice note.
 - `job/*Test` cover the stored state, recovery decisions and the deletion guard. The symbolic-link tests are skipped on Windows without Developer Mode; in CI they must run and fail otherwise.
-- The fake whisper-cli is a shell script, and on Windows a small program built from `FakeWhisper.cs` with the C# compiler that comes with Windows.
+- `engine/QuickRecognitionTest` does the same for "Schnell" (TinyASR): new and existing installations, the recognition stored with a job, cut-off output, cancelling, files of a dead run.
+- `transcription/SpeechGapsTest` and `engine/MissingSpeechTest`: speech without words at the start, in the middle and at the end, silence, wind, music and laughter, storing and restoring. All sounds are made up in `TestSounds`.
+- `audio/SnippetPlayerTest` compares what is played with the part of the recording that was asked for.
+- `engine/OtherRecognitionTest`: another recognition for a voice note that keeps failing, damaged and half-loaded models, a `state.json` that cannot be read for a while.
+- `scripts/test-tinyasr.sh <work-dir> <model-dir>` needs only rustup and Python and runs in CI: TinyASR's own tests with the patch, those of `native/tinyasr-cli`, and a real run of the program (built for the computer, not for Android) with the model from `RecognitionModels.kt` on `.github/smoke/sentence-de.ulaw`. It must understand every word.
+- `transcription/RecognitionModelStoreTest` downloads from an HTTP server inside the test: wrong checksums before and after unpacking, interruption, a file that changed later, no space, and which model is used after an update. Cancelling is tested while the server stops sending, does not answer and cannot be reached; nothing helps the hanging transfer along, and it must end within 2 seconds.
+- The fake whisper-cli and tinyasr-cli are one shell script, and on Windows a small program built from `FakeWhisper.cs` with the C# compiler that comes with Windows.
+- `scripts/check-tinyasr-in-apk.py <apk>` checks the real `libtinyasr_cli.so` in an APK (arm64-v8a only, 16 KB pages); CI runs it on the debug APK and, before publishing, on the release APK.
 - Everything else covers formats, limits, transcript parsing, analysis, text and updates.
 
 ## Manual smoke test: HONOR Magic V2
@@ -30,8 +37,31 @@ With the debug build (`PKG=dev.bitsbots.tldh.debug`):
 1. Crash the app while a longer note is transcribed and reopen it: it runs again by itself. Crash it a second time: tl;dh asks.
 2. On that question use the back gesture: the app closes. Reopen: the question is still there.
 3. With a result on screen: force-stop, reopen: the result is back, and single words can be played.
-4. Delete the models in the settings, share a note, wait for the setup, force-stop, reopen: "Sprachnachricht wartet". Download: the note is processed.
+4. Delete the models in the settings (first the unused ones, then the one in use), share a note, wait for the setup, force-stop, reopen: "Sprachnachricht wartet". Download: the note is processed.
 5. `adb shell run-as $PKG ls -R no_backup/jobs` shows one folder while a note is open and none after closing it. The original in the messenger still plays.
+
+## Manual test: "Schnell" (TinyASR)
+
+1. New installation (or app data cleared): share a note. The setup proposes "Schnell" with 34 MB; the note is processed right after the download.
+2. Turn on flight mode during the download: the setup says "Keine Verbindung". Turn it off and tap again: it works. Cancel a download in the notification and start it again.
+3. Update from a version with Whisper: nothing is loaded, notes are still recognized with Whisper, the start screen offers "Neu: Schnell". Load it, share a note, then delete the unused model in the settings.
+4. Listen to single words at the start, in the middle and at the end of a note of several minutes: the word is in the snippet.
+5. Share a note with times of day, durations and amounts: unsure ones are marked under "Stellen prüfen", "Termine & Zahlen" and in the transcript.
+6. Crash the app (see above) while a long note is recognized with "Schnell", reopen: it continues with TinyASR ("Technische Details").
+7. Damage the model, keeping its size: `adb shell run-as $PKG dd if=/dev/zero of=files/tinyasr-models/fr-de.tzf bs=1000000 count=30 conv=notrunc`. Share a note: "Erkennung beschädigt". "Neu laden" processes the note.
+8. Damage it again, share a note, tap "Andere Erkennung wählen", then back: the question is still there. Choose "Ausgewogen": the note is processed with Whisper.
+9. Delete one file of the model (`run-as $PKG rm files/tinyasr-models/silero_vad.onnx`), restart the app: the settings say "Nicht vollständig geladen" with its size, and "Ungenutzte löschen" removes the rest.
+
+## Manual test: speech that was not understood
+
+Use `.github/smoke/e2e-audio.ogg` (a synthetic voice, 2:38 min) with "Schnell".
+
+1. Above "Kurz gesagt" it says "Nicht alles verstanden: Etwa … fehlen."
+2. "Stellen prüfen" begins with "Nicht verstanden" and the length of each place. Playing one starts and ends with the speech that is missing.
+3. In the transcript, the rows "… nicht verstanden · anhören" stand between the right words. Tapping plays exactly that part, also a long one, and a second tap stops it.
+4. "Alles kopieren" and "Als Notiz kopieren" name the places.
+5. Crash the app on the result, reopen: the places are still there.
+6. Share a normal voice note with pauses and, if possible, one with music or wind: pauses are not reported.
 
 ## Updater smoke tests
 

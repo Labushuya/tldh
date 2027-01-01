@@ -10,8 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.bitsbots.tldh.transcription.WhisperModelCatalog
-import dev.bitsbots.tldh.transcription.WhisperModelSpec
+import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.ui.ModelUiState
 import dev.bitsbots.tldh.ui.components.GroupDivider
 import dev.bitsbots.tldh.ui.components.Pill
@@ -20,16 +19,16 @@ import dev.bitsbots.tldh.ui.theme.TldhColors
 import dev.bitsbots.tldh.ui.theme.TldhType
 import dev.bitsbots.tldh.ui.theme.tabular
 
-/** Radio list of the whisper models with download/active state; used by settings and setup. */
+/** Radio list of the recognition models with download/active state; used by settings and setup. */
 @Composable
 fun ModelOptions(
     models: ModelUiState,
-    selected: WhisperModelSpec?,
-    onSelect: (WhisperModelSpec) -> Unit,
-    statusFor: (WhisperModelSpec) -> Pair<String, Boolean>
+    selected: RecognitionModel?,
+    onSelect: (RecognitionModel) -> Unit,
+    statusFor: (RecognitionModel) -> Pair<String, Boolean>
 ) {
     Column(Modifier.selectableGroup()) {
-        WhisperModelCatalog.models.forEachIndexed { index, spec ->
+        models.offered.forEachIndexed { index, spec ->
             if (index > 0) GroupDivider(inset = 0.dp)
             val download = models.download?.takeIf { it.spec == spec }
             RadioRow(

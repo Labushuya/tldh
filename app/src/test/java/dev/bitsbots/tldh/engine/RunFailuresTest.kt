@@ -1,14 +1,19 @@
 package dev.bitsbots.tldh.engine
 
 import dev.bitsbots.tldh.job.JobStorageException
-import dev.bitsbots.tldh.transcription.WhisperExitException
-import dev.bitsbots.tldh.transcription.WhisperTimeoutException
+import dev.bitsbots.tldh.transcription.ModelDownloadException
+import dev.bitsbots.tldh.transcription.RecognizerExitException
+import dev.bitsbots.tldh.transcription.RecognizerTimeoutException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 class RunFailuresTest {
     private val androidFullDisk = IOException("write failed: ENOSPC (No space left on device)")
@@ -30,9 +35,20 @@ class RunFailuresTest {
 
     @Test
     fun endedWhisperSaysWhatToDo() {
-        assertTrue(RunFailures.describe(WhisperExitException(137, "x")).message.contains("Arbeitsspeicher"))
-        assertFalse(RunFailures.describe(WhisperExitException(1, "x")).message.contains("Arbeitsspeicher"))
-        assertTrue(RunFailures.describe(WhisperTimeoutException("x")).message.contains("zu lange"))
+        assertTrue(RunFailures.describe(RecognizerExitException(137, "x")).message.contains("Arbeitsspeicher"))
+        assertFalse(RunFailures.describe(RecognizerExitException(1, "x")).message.contains("Arbeitsspeicher"))
+        assertTrue(RunFailures.describe(RecognizerTimeoutException("x")).message.contains("zu lange"))
+    }
+
+    @Test
+    fun aFailedDownloadSaysWhatToDoWithoutTechnicalText() {
+        assertEquals("Zu wenig Speicherplatz. Gib etwas Platz frei und versuche es dann erneut.", RunFailures.describeDownload(androidFullDisk))
+        listOf(UnknownHostException("huggingface.co"), ConnectException("x"), SocketTimeoutException("x"), SocketException("Software caused connection abort")).forEach {
+            assertEquals("Keine Verbindung. Prüfe dein Internet und versuche es noch einmal.", RunFailures.describeDownload(it))
+        }
+        assertEquals("Der Download wurde unterbrochen. Versuche es noch einmal.", RunFailures.describeDownload(IOException("Download unvollständig (1 von 2 Byte).")))
+        assertEquals("Eigener Text", RunFailures.describeDownload(ModelDownloadException("Eigener Text")))
+        assertEquals("Der Download hat nicht geklappt. Versuche es noch einmal.", RunFailures.describeDownload(IllegalStateException("/data/user/0")))
     }
 
     @Test
@@ -45,9 +61,9 @@ class RunFailuresTest {
     fun technicalReasonIsOneCleanLine() {
         fun reason(error: Throwable) = RunFailures.describe(error).detail
 
-        assertEquals("Erkennung beendet, Code 137", reason(WhisperExitException(137, WHISPER_OUTPUT)))
-        assertEquals("Erkennung beendet, Code 1", reason(IllegalStateException(WHISPER_OUTPUT, WhisperExitException(1, WHISPER_OUTPUT))))
-        assertEquals("Zeitlimit", reason(WhisperTimeoutException("Zeitlimit")))
+        assertEquals("Erkennung beendet, Code 137", reason(RecognizerExitException(137, WHISPER_OUTPUT)))
+        assertEquals("Erkennung beendet, Code 1", reason(IllegalStateException(WHISPER_OUTPUT, RecognizerExitException(1, WHISPER_OUTPUT))))
+        assertEquals("Zeitlimit", reason(RecognizerTimeoutException("Zeitlimit")))
         assertEquals("Auftrag konnte nicht gespeichert werden.", reason(JobStorageException("Auftrag konnte nicht gespeichert werden.", androidFullDisk)))
         assertEquals("Speicher voll", reason(androidFullDisk))
     }

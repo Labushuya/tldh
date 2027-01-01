@@ -1,5 +1,7 @@
 package dev.bitsbots.tldh.ui
 
+import dev.bitsbots.tldh.transcription.SpeechGap
+import dev.bitsbots.tldh.transcription.TranscriptWord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -13,6 +15,34 @@ class UiTextTest {
         assertEquals("Geteilt", UiText.sourceLabel(AudioOrigin.SHARE, "voice.ogg"))
         assertEquals("Memo vom Montag", UiText.sourceLabel(AudioOrigin.FILE, "Memo vom Montag.mp3"))
         assertEquals("Datei", UiText.sourceLabel(AudioOrigin.FILE, null))
+    }
+
+    @Test
+    fun aGapIsNamedWithWholeSecondsThatContainIt() {
+        assertEquals("0:42–1:03", UiText.timeRange(SpeechGap(42_000, 63_000)))
+        assertEquals("0:42–1:04", UiText.timeRange(SpeechGap(42_900, 63_001)))
+        assertEquals("0:00–0:03", UiText.timeRange(SpeechGap(0, 2_600)))
+        assertEquals(listOf("2 s", "21 s", "2:05 min"), listOf(1_700L, 21_000L, 125_000L).map { UiText.gapLength(it) })
+    }
+
+    @Test
+    fun missingHintNamesTheSumAndClaimsNoTextWhereThereIsNone() {
+        val gaps = listOf(SpeechGap(0, 9_000), SpeechGap(60_000, 73_000))
+        assertEquals("Nicht alles verstanden: Etwa 22 s fehlen. Die Zusammenfassung kann unvollständig sein.", UiText.missingHint(gaps, hasText = true))
+        assertEquals("Hier wird gesprochen, aber nichts davon wurde verstanden.", UiText.missingHint(gaps, hasText = false))
+    }
+
+    @Test
+    fun copiedTranscriptNamesGapsInTheirPlace() {
+        val words = listOf("Hallo", "Jonas.", "Bis", "morgen.").mapIndexed { i, text -> TranscriptWord(text, 5_000L + i * 5_000L, 5_500L + i * 5_000L, 0.9f) }
+        fun copied(vararg gaps: SpeechGap) = UiText.transcriptWithGaps("Hallo Jonas. Bis morgen.", words, gaps.toList())
+        assertEquals("Hallo Jonas. Bis morgen.", copied())
+        assertEquals("[0:00–0:04 nicht verstanden] Hallo Jonas. Bis morgen.", copied(SpeechGap(0, 4_000)))
+        assertEquals("Hallo Jonas. [0:11–0:14 nicht verstanden] Bis morgen.", copied(SpeechGap(11_000, 14_000)))
+        assertEquals(
+            "Hallo Jonas. Bis morgen. [0:21–0:23 nicht verstanden] [0:26–0:30 nicht verstanden]",
+            copied(SpeechGap(21_000, 23_000), SpeechGap(26_000, 30_000))
+        )
     }
 
     @Test
@@ -30,6 +60,7 @@ class UiTextTest {
         assertEquals("0:09", UiText.timestamp(9_400))
         assertEquals("in 21 s transkribiert", UiText.transcribedIn(21_200))
         assertEquals("in 1:05 min transkribiert", UiText.transcribedIn(65_000))
+        assertEquals("in 1 s transkribiert", UiText.transcribedIn(300))
     }
 
     @Test
@@ -40,6 +71,15 @@ class UiTextTest {
         assertEquals("Noch etwa 20 Sekunden.", UiText.remainingText(19))
         assertEquals("Gleich fertig.", UiText.remainingText(3))
         assertEquals("Noch etwa 3 Minuten.", UiText.remainingText(170))
+    }
+
+    @Test
+    fun remainingTimeDoesNotJumpUpAndDown() {
+        assertEquals(6, UiText.steadyRemaining(shown = null, estimate = 6))
+        assertEquals(4, UiText.steadyRemaining(shown = 6, estimate = 4))
+        assertEquals("A short rise is left out", 4, UiText.steadyRemaining(shown = 4, estimate = 12))
+        assertEquals("A lasting slowdown is shown", 90, UiText.steadyRemaining(shown = 40, estimate = 90))
+        assertNull(UiText.steadyRemaining(shown = 4, estimate = null))
     }
 
     @Test

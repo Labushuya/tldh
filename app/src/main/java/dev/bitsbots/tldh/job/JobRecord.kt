@@ -3,6 +3,7 @@ package dev.bitsbots.tldh.job
 import dev.bitsbots.tldh.audio.AudioFormat
 import dev.bitsbots.tldh.audio.AudioMetadata
 import dev.bitsbots.tldh.audio.AudioValidation
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,7 +16,7 @@ enum class JobStatus(val wire: String) {
     /** The working copy is complete; transcription has not started yet. */
     READY("ready"),
 
-    /** Whisper was started. A job found in this state after a restart was interrupted. */
+    /** The recognition was started. A job found in this state after a restart was interrupted. */
     TRANSCRIBING("transcribing"),
 
     /** Transcript and summary inputs are stored; the result can be shown again. */
@@ -70,7 +71,7 @@ data class JobRecord(
     val id: String,
     val status: JobStatus,
     val createdAtMs: Long,
-    /** Whisper runs started for this job. Incremented before each run, so a crash during a run counts. */
+    /** Recognition runs started for this job. Incremented before each run, so a crash during a run counts. */
     val attempts: Int = 0,
     /** [dev.bitsbots.tldh.ui.AudioOrigin] name. */
     val origin: String,
@@ -82,7 +83,15 @@ data class JobRecord(
     val pcmBytes: Long? = null,
     val transcript: String? = null,
     val words: List<TranscriptWord> = emptyList(),
+    /** Speech without words. Empty also in results from before this was stored: nobody looked for it. */
+    val gaps: List<SpeechGap> = emptyList(),
     val performance: List<String> = emptyList(),
+    /**
+     * Id of the [dev.bitsbots.tldh.transcription.RecognitionModel] of the last run, so a restart continues
+     * with the same one. Null before the first run and in jobs from before this was stored.
+     */
+    val modelId: String? = null,
+    /** The run's model and settings as shown in the technical details. */
     val modelName: String? = null,
     val elapsedMs: Long? = null,
     /**
@@ -130,7 +139,11 @@ object JobCodec {
                 })
             }
         })
+        put("gaps", JSONArray().also { array ->
+            record.gaps.forEach { gap -> array.put(JSONObject().put("s", gap.startMs).put("e", gap.endMs)) }
+        })
         put("performance", JSONArray(record.performance))
+        put("modelId", record.modelId ?: JSONObject.NULL)
         put("modelName", record.modelName ?: JSONObject.NULL)
         put("elapsedMs", record.elapsedMs ?: JSONObject.NULL)
         put("resultOpens", record.resultOpens)
@@ -165,7 +178,11 @@ object JobCodec {
             words = json.getJSONArray("words").let { array ->
                 List(array.length()) { index -> decodeWord(array.getJSONObject(index)) }
             },
+            gaps = if (!json.has("gaps")) emptyList() else json.getJSONArray("gaps").let { array ->
+                List(array.length()) { array.getJSONObject(it).let { gap -> SpeechGap(gap.getLong("s"), gap.getLong("e")) } }
+            },
             performance = json.getJSONArray("performance").let { array -> List(array.length()) { array.getString(it) } },
+            modelId = json.optStringOrNull("modelId"),
             modelName = json.optStringOrNull("modelName"),
             elapsedMs = json.optLongOrNull("elapsedMs"),
             resultOpens = resultOpens,

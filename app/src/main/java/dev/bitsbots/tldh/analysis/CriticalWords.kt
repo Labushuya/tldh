@@ -1,7 +1,9 @@
 package dev.bitsbots.tldh.analysis
 
 import dev.bitsbots.tldh.transcription.ConfidenceLevel
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
+import dev.bitsbots.tldh.transcription.wordsBefore
 import java.util.Locale
 
 /** Word classes whose misrecognition can change or invert what a voice note says. */
@@ -9,6 +11,9 @@ enum class CriticalCategory(val label: String) {
     VERNEINUNG("Verneinung"),
     ZEIT("Zeit/Datum"),
     ZAHL("Zahl/Betrag"),
+
+    /** Units of time. They say whether "halb acht" was a time of day or "halb" an hour. */
+    DAUER("Dauer"),
     BEDINGUNG("Bedingung"),
     MODAL("Muss/Kann")
 }
@@ -34,16 +39,26 @@ object SentenceSplitter {
     private val abbreviations = setOf("z.b.", "ca.", "dr.", "bzw.", "usw.", "evtl.", "ggf.", "u.a.", "etc.", "nr.", "str.", "d.h.")
     private val ordinal = Regex("""^\d{1,2}\.$""")
 
-    fun split(words: List<TranscriptWord>): List<Sentence> {
+    /**
+     * [gaps]: speech the recognition left out. What was said before and after it is never one sentence;
+     * "…" shows where a sentence is cut off.
+     */
+    fun split(words: List<TranscriptWord>, gaps: List<SpeechGap> = emptyList()): List<Sentence> {
         val sentences = mutableListOf<Sentence>()
+        val cuts = gaps.map { it.wordsBefore(words) }.toSet()
         var start = 0
+        var cutBefore = false
         words.forEachIndexed { index, word ->
             val text = word.text.trimEnd('"', '\'', '“', '”', '»', '«', ')')
             val endsSentence = text.endsWith('.') || text.endsWith('!') || text.endsWith('?')
             val isAbbreviation = text.lowercase(Locale.GERMAN) in abbreviations || ordinal.matches(text)
-            if ((endsSentence && !isAbbreviation) || index == words.lastIndex) {
-                sentences += Sentence(words.subList(start, index + 1).joinToString(" ") { it.text }, start, index)
+            val complete = endsSentence && !isAbbreviation
+            val cutAfter = !complete && index + 1 in cuts
+            if (complete || cutAfter || index == words.lastIndex) {
+                val sentence = words.subList(start, index + 1).joinToString(" ") { it.text }
+                sentences += Sentence((if (cutBefore) "… " else "") + sentence + (if (cutAfter) " …" else ""), start, index)
                 start = index + 1
+                cutBefore = cutAfter
             }
         }
         return sentences
@@ -70,9 +85,15 @@ object CriticalWordDetector {
         "kommenden", "spätestens", "frühestens", "pünktlich"
     )
     private val numberWords = setOf(
-        "null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf",
+        "null", "eins", "zwei", "zwo", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf",
         "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn", "achtzehn", "neunzehn",
-        "hundert", "tausend", "million", "millionen", "euro", "€", "cent", "prozent", "%", "doppelt", "hälfte"
+        "hundert", "tausend", "million", "millionen", "euro", "€", "cent", "prozent", "%", "doppelt", "hälfte",
+        "halbe", "halben", "halber", "halbes", "anderthalb", "dreiviertel"
+    )
+    private val halves = Regex("""^\p{L}+einhalb$""")
+    private val durations = setOf(
+        "sekunde", "sekunden", "minute", "minuten", "stunde", "stunden", "viertelstunde", "dreiviertelstunde",
+        "tage", "tagen", "wochen", "monat", "monate", "monaten", "jahr", "jahre", "jahren"
     )
     private val tens = Regex("""^((ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)und)?(zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig)$""")
     private val largeNumber = Regex("""^\p{L}*(hundert|tausend)\p{L}*$""")
@@ -89,7 +110,8 @@ object CriticalWordDetector {
         return when {
             token in negations -> CriticalCategory.VERNEINUNG
             token in times || token.contains(':') && token.any { it.isDigit() } -> CriticalCategory.ZEIT
-            token.any { it.isDigit() } || token in numberWords || tens.matches(token) || largeNumber.matches(token) -> CriticalCategory.ZAHL
+            token.any { it.isDigit() } || token in numberWords || tens.matches(token) || halves.matches(token) || largeNumber.matches(token) -> CriticalCategory.ZAHL
+            token in durations -> CriticalCategory.DAUER
             token in conditions -> CriticalCategory.BEDINGUNG
             token in modals -> CriticalCategory.MODAL
             else -> null
@@ -107,9 +129,16 @@ object CriticalWordDetector {
         }
     }
 
-    /** Critical words recognized with low confidence: the ones the user should check by ear. */
+    /**
+     * Critical words recognized with low confidence: the ones the user should check by ear. Times,
+     * numbers and negations come first. They change what was agreed, and the list shows only its start.
+     */
     fun uncertain(findings: List<CriticalFinding>): List<CriticalFinding> =
         findings
             .filter { it.word.confidence != ConfidenceLevel.SICHER }
-            .sortedWith(compareBy<CriticalFinding> { it.word.confidence != ConfidenceLevel.SEHR_UNSICHER }.thenBy { it.wordIndex })
+            .sortedWith(
+                compareBy<CriticalFinding> { it.category == CriticalCategory.BEDINGUNG || it.category == CriticalCategory.MODAL }
+                    .thenBy { it.word.confidence != ConfidenceLevel.SEHR_UNSICHER }
+                    .thenBy { it.wordIndex }
+            )
 }

@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import kotlin.concurrent.thread
 
 class JobStoreTest {
     @get:Rule
@@ -78,6 +79,57 @@ class JobStoreTest {
         assertNull(store.read(record.id))
         assertNull(store.recover(now))
         assertFalse(store.dirOf(record.id).exists())
+    }
+
+    /** Runs [action] and lets go of [held] only after a moment. */
+    private fun <T> releasedAfter(ms: Long, held: () -> Unit, action: () -> T): T {
+        val release = thread { Thread.sleep(ms); held() }
+        return action().also { release.join() }
+    }
+
+    @Test
+    fun aStateThatIsHeldForAMomentIsReadAndWrittenAnyway() {
+        setUp()
+        val record = readyJob()
+        val state = File(store.dirOf(record.id), JobStore.STATE_NAME)
+        val held = HeldFile(state)
+        assertEquals(record, releasedAfter(80, { held.close() }) { store.read(record.id) })
+
+        // Nothing can replace a folder that is not empty.
+        assertTrue(state.delete())
+        File(state, "in the way").apply { mkdirs() }
+        releasedAfter(80, { state.deleteRecursively() }) { store.write(record.copy(attempts = 1)) }
+        assertEquals(1, store.read(record.id)!!.attempts)
+    }
+
+    @Test
+    fun aStateThatCannotBeReadIsNotTakenForADamagedOne() {
+        setUp()
+        val record = readyJob()
+        assertTrue(store.dirOf(record.id).setLastModified(now))
+        HeldFile(File(store.dirOf(record.id), JobStore.STATE_NAME)).use {
+            try {
+                store.recover(now)
+                fail("recover must say that it could not read the job")
+            } catch (_: IOException) {
+                // expected
+            }
+            assertEquals(listOf(record.id), store.ids())
+        }
+        assertEquals(record, store.recover(now)!!.record)
+    }
+
+    @Test
+    fun aStateThatCannotBeReadForADayIsDeleted() {
+        setUp()
+        val record = readyJob()
+        val dir = store.dirOf(record.id)
+        HeldFile(File(dir, JobStore.STATE_NAME)).use {
+            assertTrue(dir.setLastModified(now - 24 * hour))
+            assertNull(store.recover(now))
+        }
+        // Windows does not delete a file that is in use.
+        if (!System.getProperty("os.name").orEmpty().startsWith("Windows")) assertFalse(dir.exists())
     }
 
     @Test

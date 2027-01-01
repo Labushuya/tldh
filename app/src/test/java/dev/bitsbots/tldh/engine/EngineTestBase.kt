@@ -10,10 +10,15 @@ import dev.bitsbots.tldh.job.JobRecord
 import dev.bitsbots.tldh.job.JobStatus
 import dev.bitsbots.tldh.job.JobStore
 import dev.bitsbots.tldh.share.SharedAudio
+import dev.bitsbots.tldh.transcription.ModelFile
+import dev.bitsbots.tldh.transcription.RecognitionModel
+import dev.bitsbots.tldh.transcription.RecognitionModelStore
+import dev.bitsbots.tldh.transcription.RecognitionModels
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import dev.bitsbots.tldh.transcription.WhisperModelCatalog
 import dev.bitsbots.tldh.ui.AudioOrigin
 import dev.bitsbots.tldh.ui.PendingAudio
+import dev.bitsbots.tldh.updates.Checksum
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import org.junit.After
@@ -34,7 +39,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Runs the real [TldhEngine] on Robolectric with real files and a real child process that stands in
- * for whisper-cli. "Process death" means: the engine and its work are gone, the files stay.
+ * for whisper-cli and tinyasr-cli. "Process death" means: the engine and its work are gone, the files
+ * stay. Only a Whisper model is installed, as after an update from an earlier version.
  */
 abstract class EngineTestBase {
     protected lateinit var app: Application
@@ -46,15 +52,23 @@ abstract class EngineTestBase {
         app = ApplicationProvider.getApplicationContext()
         lib = File(app.cacheDir, "fake-lib").apply { mkdirs() }
         FakeWhisper.installTo(File(lib, "libwhisper_cli.so"))
+        FakeWhisper.installTo(File(lib, "libtinyasr_cli.so"))
+        quickOutput(QUICK_WORDS, QUICK_DONE)
         app.applicationInfo.nativeLibraryDir = lib.absolutePath
         jobs = File(app.noBackupFilesDir, "jobs")
+        RecognitionModelStore.checksum = { file ->
+            if (file in damagedFiles) "changed" else RecognitionModels.all.flatMap { it.files }.first { it.fileName == file.name }.sha256
+        }
         installModel()
         whisper("ok")
         killProcess()
     }
 
     @After
-    fun tearDownEngine() = killProcess()
+    fun tearDownEngine() {
+        killProcess()
+        RecognitionModelStore.checksum = Checksum::sha256
+    }
 
     protected val engine: TldhEngine get() = TldhEngine.get(app)
     protected val state get() = engine.flow.value
@@ -70,16 +84,30 @@ abstract class EngineTestBase {
         shadowOf(app).clearStartedServices()
     }
 
-    protected fun installModel() {
-        modelFile().apply { parentFile!!.mkdirs() }
-        RandomAccessFile(modelFile(), "rw").use { it.setLength(WhisperModelCatalog.base.sizeBytes) }
+    /** Files of the right size without content; [RecognitionModelStore.checksum] takes them for the real ones. */
+    protected fun installModel(model: RecognitionModel = WhisperModelCatalog.base) = model.files.forEach { file ->
+        val target = modelFile(model, file).apply { parentFile!!.mkdirs() }
+        RandomAccessFile(target, "rw").use { it.setLength(file.sizeBytes) }
+        damagedFiles -= target
     }
 
-    protected fun removeModel() = assertTrue(modelFile().delete())
+    /** The first file of [model] keeps its size but not its content. */
+    protected fun damageModel(model: RecognitionModel): File = modelFile(model, model.files.first()).also { damagedFiles += it }
 
-    private fun modelFile() = File(app.filesDir, "whisper-models/${WhisperModelCatalog.base.fileName}")
+    private val damagedFiles = mutableSetOf<File>()
 
-    /** ok, hold (until [releaseWhisper]), killed, no-output, block-state: see resources/fake-whisper. */
+    protected fun removeModel(model: RecognitionModel = WhisperModelCatalog.base) =
+        model.files.forEach { assertTrue(modelFile(model, it).delete()) }
+
+    protected fun modelFile(model: RecognitionModel, file: ModelFile) = File(app.filesDir, "${model.directory}/${file.fileName}")
+
+    /** What the fake tinyasr-cli prints, line by line. */
+    protected fun quickOutput(vararg lines: String) = File(lib, "tinyasr-output.txt").writeText(lines.joinToString("\n"))
+
+    /** Whether a tinyasr-cli has run to its end instead of being killed. */
+    protected fun quickEnded() = File(lib, "tinyasr-ended").isFile
+
+    /** ok, hold (until [releaseWhisper]), killed, no-output, empty, block-state: see resources/fake-whisper. */
     protected fun whisper(mode: String) {
         File(lib, "release").delete()
         File(lib, "mode.txt").writeText(mode)
@@ -87,7 +115,7 @@ abstract class EngineTestBase {
 
     protected fun releaseWhisper() = File(lib, "release").writeText("")
 
-    /** One output path per started whisper process. */
+    /** One output path per started whisper process; for TinyASR "tinyasr " and the path of its input. */
     protected fun runs(): List<String> = File(lib, "runs.txt").takeIf { it.isFile }?.readLines().orEmpty()
 
     /** Lets the main thread and the IO threads work until [condition] holds. */
@@ -136,11 +164,13 @@ abstract class EngineTestBase {
         attempts: Int = 0,
         resultOpens: Int = 0,
         createdAtMs: Long = System.currentTimeMillis(),
-        withAudio: Boolean = true
+        withAudio: Boolean = true,
+        modelId: String? = null,
+        pcm: ByteArray = ByteArray(PCM_BYTES) { (it % 7).toByte() }
     ): JobRecord {
         val store = JobStore(jobs)
         val created = store.create("SHARE", "Sprachnachricht", "WhatsApp")
-        if (withAudio) store.pcmFileOf(created.id).writeBytes(ByteArray(PCM_BYTES) { (it % 7).toByte() })
+        if (withAudio) store.pcmFileOf(created.id).writeBytes(pcm)
         val record = if (status == JobStatus.PREPARING) {
             created.copy(createdAtMs = createdAtMs)
         } else {
@@ -148,9 +178,10 @@ abstract class EngineTestBase {
                 status = status,
                 attempts = attempts,
                 resultOpens = resultOpens,
+                modelId = modelId,
                 createdAtMs = createdAtMs,
                 meta = JobMeta("PTT-20270101-WA0001.opus", 4_000, "audio/ogg", "opus", 2_000, "OGG_OPUS", emptyList()),
-                pcmBytes = PCM_BYTES.toLong(),
+                pcmBytes = pcm.size.toLong(),
                 transcript = "Ich komme nicht um 17 Uhr.".takeIf { status == JobStatus.DONE },
                 words = if (status == JobStatus.DONE) {
                     "Ich komme nicht um 17 Uhr.".split(" ").mapIndexed { i, word -> TranscriptWord(word, i * 300L, i * 300L + 200L, if (word == "nicht") 0.3f else 0.95f) }
@@ -186,12 +217,17 @@ abstract class EngineTestBase {
     }
 
     protected companion object {
+        /** Two seconds. */
         const val PCM_BYTES = 64_000
+        const val QUICK_WORDS = """{"type":"words","position":1.00,"words":[""" +
+            """{"text":"Grüße,","start":0.12,"end":0.48,"p":0.9500},{"text":"bis","start":0.48,"end":0.60,"p":0.9900},""" +
+            """{"text":"17:30","start":0.60,"end":0.88,"p":0.2100},{"text":"Uhr.","start":0.88,"end":1.00,"p":0.9100}]}"""
+        const val QUICK_DONE = """{"type":"done"}"""
         const val DAY_MS = 24L * 60L * 60L * 1000L
     }
 }
 
-/** The fake whisper-cli: a shell script, or on Windows a small program built with the system's C# compiler. */
+/** The fake recognizers: a shell script, or on Windows a small program built with the system's C# compiler. */
 private object FakeWhisper {
     private val windows = System.getProperty("os.name").orEmpty().startsWith("Windows")
 

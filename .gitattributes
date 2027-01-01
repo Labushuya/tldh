@@ -1,0 +1,4 @@
+# Read by bash and "git apply", also in a Windows checkout with autocrlf.
+*.sh text eol=lf
+*.patch text eol=lf
+*.ulaw binary

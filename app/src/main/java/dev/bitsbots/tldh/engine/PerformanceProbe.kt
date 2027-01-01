@@ -13,8 +13,8 @@ import dev.bitsbots.tldh.transcription.RunPhase
 import java.io.File
 
 /**
- * Looks at the running whisper-cli process every few seconds: is the display on, is tl;dh on
- * screen, which cores do whisper's threads run on, which cores may it use and how fast do the
+ * Looks at the running recognizer process every few seconds: is the display on, is tl;dh on
+ * screen, which cores do its threads run on, which cores may it use and how fast do the
  * clusters clock. Reads only the process's own /proc entries and cpufreq, no permission needed.
  * Whatever Android doesn't let an app read stays empty.
  */

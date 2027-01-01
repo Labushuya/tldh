@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,10 +32,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.bitsbots.tldh.ui.components.MarkStyle
+import dev.bitsbots.tldh.ui.components.MarkedText
 import dev.bitsbots.tldh.ui.components.RoundIconButton
+import dev.bitsbots.tldh.ui.components.TextMark
+import dev.bitsbots.tldh.ui.components.TldhIcons
+import dev.bitsbots.tldh.ui.components.markColor
 import dev.bitsbots.tldh.ui.theme.LocalReducedMotion
 import dev.bitsbots.tldh.ui.theme.TldhColors
 import dev.bitsbots.tldh.ui.theme.TldhShapes
@@ -131,16 +138,26 @@ fun EqualizerBars(color: Color, modifier: Modifier = Modifier, height: Dp = 14.d
     }
 }
 
-/** Outlined chip for dates, times and amounts. */
+/**
+ * Outlined chip for dates, times and amounts. One with an unsure word ([mark]) is tinted and underlined
+ * like in the transcript and starts with a warning sign, so it cannot be read as certain.
+ */
 @Composable
-fun InfoChip(text: String) {
-    Text(
-        text = text,
-        style = TldhType.Small.tabular(),
+fun InfoChip(text: String, mark: MarkStyle? = null) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .clip(TldhShapes.Group)
             .background(TldhColors.Surface)
             .border(1.dp, TldhColors.Divider, TldhShapes.Group)
             .padding(horizontal = 12.dp, vertical = 6.dp)
-    )
+    ) {
+        if (mark != null) Icon(TldhIcons.Warning, contentDescription = "unsicher erkannt", tint = markColor(mark), modifier = Modifier.size(16.dp))
+        MarkedText(
+            text = AnnotatedString(text),
+            marks = listOfNotNull(mark?.let { TextMark(0, text.length, it) }),
+            style = TldhType.Small.tabular()
+        )
+    }
 }

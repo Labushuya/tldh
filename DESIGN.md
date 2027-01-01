@@ -176,6 +176,12 @@ components:
     backgroundColor: "rgba(251, 113, 133, 0.18)"
     textColor: "{colors.on-surface}"
     typography: "{typography.transcript}"
+  row-missing-speech:
+    backgroundColor: "rgba(251, 113, 133, 0.14)"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.label-lg}"
+    rounded: "{rounded.inner}"
+    height: 48px
   glass-bar:
     backgroundColor: "{colors.glass-bar}"
     textColor: "{colors.on-background}"
@@ -283,11 +289,13 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 
 **Segmented control.** Recessed track in background color with 4 dp padding; the selected segment fills with primary. Used for the reply tone.
 
-**Radio rows** for model choice: 22 dp ring in outline color, glow ring and dot when selected, title, description and a status line ("Aktiv", "Geladen", "Nicht geladen · 190 MB Download") or a progress bar while downloading.
+**Radio rows** for model choice: 22 dp ring in outline color, glow ring and dot when selected, title, description and a status line ("Aktiv", "Geladen", "Nicht geladen · 34 MB Download") or a progress bar while downloading.
 
 **Pills.** Micro text on a 14–18 % tint of the state color, fully rounded. Always contain words ("Zahl/Betrag · 31 %"), never only a color dot.
 
-**Uncertain words.** Tinted background plus underline: dotted amber for unsure, wavy rose for very unsure. Tapping plays the moment around the word. The same marks appear in the summary and in the check rows, and a legend explains them under the transcript.
+**Uncertain words.** Tinted background plus underline: dotted amber for unsure, wavy rose for very unsure. Tapping plays the moment around the word. The same marks appear in the summary, in the check rows and on chips with dates and numbers (there with a warning sign in front), and a legend explains them under the transcript.
+
+**Missing speech.** Where somebody speaks but no words were recognized, a full-width row stands between the words of the transcript: rose tint, play icon, "0:42–1:03 nicht verstanden · anhören". Tapping plays exactly that part, and "stoppen" ends it. The same places open "Stellen prüfen" with their length in a rose pill. If at least 10 seconds or a tenth of the recording are missing, one line with a rose warning sign stands above "Kurz gesagt". Never guess what was said. A sentence that is cut off there ends with "…".
 
 **Play button.** Round, outlined, at least 72 × 48 dp, play icon plus timestamp. While playing it fills with primary and shows three equalizer bars; a glass snippet pane with a stop button floats at the bottom.
 
@@ -302,6 +310,7 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 - Do use glass only for floating chrome, and only when something is underneath.
 - Do return to the start screen with a confirmation after closing a result; never leave old content on screen.
 - Do label every icon-only button for TalkBack.
+- Do say where text is missing, in the place where it is missing and in copied text.
 - Do keep a waiting voice note (interrupted, or before the model is set up) until the user taps "Verwerfen". Back leaves the app or asks; it never deletes.
 - Don't use gradients as backgrounds, glows behind cards, or neon outlines.
 - Don't use the accent or glow color for small text.

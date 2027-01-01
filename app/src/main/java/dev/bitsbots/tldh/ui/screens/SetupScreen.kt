@@ -21,8 +21,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.bitsbots.tldh.engine.RunProblem
-import dev.bitsbots.tldh.transcription.WhisperModelCatalog
-import dev.bitsbots.tldh.transcription.WhisperModelSpec
+import dev.bitsbots.tldh.transcription.RecognitionModel
+import dev.bitsbots.tldh.transcription.RecognitionModels
+import dev.bitsbots.tldh.transcription.downloadLabel
 import dev.bitsbots.tldh.ui.ModelUiState
 import dev.bitsbots.tldh.ui.components.GlassScaffold
 import dev.bitsbots.tldh.ui.components.Group
@@ -34,16 +35,41 @@ import dev.bitsbots.tldh.ui.theme.TldhColors
 import dev.bitsbots.tldh.ui.theme.TldhType
 import dev.bitsbots.tldh.ui.theme.tabular
 
-/** One-time setup while a voice note waits: pick and download a recognition model, then continue with it. */
+/** Why the user has to pick a recognition for the voice note that waits. */
+enum class SetupReason(val headline: String, val text: String) {
+    FIRST_USE(
+        "Einmal einrichten",
+        "tl;dh erkennt Sprache direkt auf deinem Handy. Dafür braucht es einmalig ein Erkennungsmodell, danach läuft alles offline."
+    ),
+    GONE(
+        "Erkennung wählen",
+        "Die Erkennung, mit der diese Sprachnachricht begonnen hat, ist nicht mehr auf dem Handy. Wähle, womit tl;dh weitermacht."
+    ),
+    ANOTHER("Andere Erkennung wählen", "Wähle, womit tl;dh es jetzt versucht. Diese Erkennung gilt dann auch für die nächsten Sprachnachrichten."),
+    DAMAGED("Erkennung neu laden", "Die beschädigten Dateien sind gelöscht und werden noch einmal geladen.")
+}
+
+/**
+ * While a voice note waits: pick a recognition, download it if needed, then continue with it.
+ *
+ * @param reason null: the setup finds out itself whether this is the first use.
+ * @param triedWith what the voice note failed with. Not offered as another recognition, but when it is loaded again.
+ */
 @Composable
 fun SetupScreen(
     models: ModelUiState,
-    onDownload: (WhisperModelSpec) -> Unit,
-    onUseInstalled: (WhisperModelSpec) -> Unit,
-    onClose: () -> Unit
+    onDownload: (RecognitionModel) -> Unit,
+    onUseInstalled: (RecognitionModel) -> Unit,
+    onClose: () -> Unit,
+    reason: SetupReason? = null,
+    triedWith: RecognitionModel? = null
 ) {
-    var selectedId by rememberSaveable { mutableStateOf(models.recommended.id) }
-    val selected = WhisperModelCatalog.byId(selectedId) ?: models.recommended
+    // Decided once, so the text does not change while the first download ends. If a model is installed, it is
+    // the one this voice note was started with that is missing.
+    val why = reason ?: rememberSaveable { if (models.active != null) SetupReason.GONE else SetupReason.FIRST_USE }
+    val choice = if (why == SetupReason.ANOTHER) models.copy(offered = models.offered - setOfNotNull(triedWith)) else models
+    var selectedId by rememberSaveable { mutableStateOf((if (why == SetupReason.DAMAGED) triedWith else choice.suggestion)?.id) }
+    val selected = RecognitionModels.byId(selectedId) ?: models.recommended
     val download = models.download
     GlassScaffold(
         topBar = {
@@ -64,7 +90,7 @@ fun SetupScreen(
                     !models.runtimeAvailable -> OutlineButton(text = "Zurück", onClick = onClose, modifier = Modifier.fillMaxWidth())
                     download != null -> {
                         Text(
-                            "Wird geladen · ${(download.progress * 100).toInt()} % von ${download.spec.sizeLabel}",
+                            "Wird geladen · ${(download.progress * 100).toInt()} % von ${download.spec.downloadLabel}",
                             style = TldhType.Label.tabular()
                         )
                         LinearProgress(download.progress)
@@ -79,7 +105,7 @@ fun SetupScreen(
                         onClick = { onUseInstalled(selected) }
                     )
                     else -> PrimaryButton(
-                        text = "Laden und loslegen · ${selected.sizeLabel}",
+                        text = "Laden und loslegen · ${selected.downloadLabel}",
                         icon = TldhIcons.Download,
                         onClick = { onDownload(selected) }
                     )
@@ -92,10 +118,13 @@ fun SetupScreen(
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Einmal einrichten", style = TldhType.Headline, modifier = Modifier.semantics { heading() })
                 Text(
-                    "tl;dh erkennt Sprache direkt auf deinem Handy. Dafür braucht es einmalig ein Erkennungsmodell, danach läuft alles offline. " +
-                        "Deine Sprachnachricht ist übernommen und wartet so lange, höchstens 24 Stunden.",
+                    why.headline,
+                    style = TldhType.Headline,
+                    modifier = Modifier.semantics { heading() }
+                )
+                Text(
+                    "${why.text} Deine Sprachnachricht ist übernommen und wartet so lange, höchstens 24 Stunden.",
                     style = TldhType.Body,
                     color = TldhColors.TextMuted
                 )
@@ -110,11 +139,11 @@ fun SetupScreen(
                     )
                 } else {
                     ModelOptions(
-                        models = models,
+                        models = choice,
                         selected = download?.spec ?: selected,
                         onSelect = { selectedId = it.id },
                         statusFor = { spec ->
-                            if (spec in models.installed) "Bereits geladen" to true else "${spec.sizeLabel} Download, einmalig" to false
+                            if (spec in models.installed) "Bereits geladen" to true else "${spec.downloadLabel} Download, einmalig" to false
                         }
                     )
                 }
@@ -123,7 +152,7 @@ fun SetupScreen(
                 IconRow(icon = TldhIcons.Warning, iconTint = TldhColors.Danger, title = message, modifier = Modifier.padding(horizontal = 0.dp))
             }
             Text(
-                "Tipp: Über WLAN laden. Die Empfehlung richtet sich nach Prozessor und Arbeitsspeicher deines Handys.",
+                "Tipp: Über WLAN laden. In den Einstellungen kannst du jederzeit wechseln.",
                 style = TldhType.Caption,
                 color = TldhColors.TextMuted,
                 modifier = Modifier.padding(horizontal = 4.dp)
@@ -169,10 +198,21 @@ fun ErrorScreen(title: String, message: String, onOpenFile: () -> Unit, onClose:
 
 /**
  * The voice note is still there, but [problem] stopped it. Nothing restarts on its own: the user
- * chooses between a retry and discarding the note. Only the button discards, so there is no close icon.
+ * chooses between a retry, another recognition and discarding the note. Only the button discards, so there
+ * is no close icon.
+ *
+ * @param reloadSize set if a retry needs the recognition to be loaded again first.
+ * @param onChooseOther null if there is no other recognition or it would not help.
  */
 @Composable
-fun InterruptedScreen(title: String, problem: RunProblem, onRetry: () -> Unit, onDiscard: () -> Unit) {
+fun InterruptedScreen(
+    title: String,
+    problem: RunProblem,
+    onRetry: () -> Unit,
+    onDiscard: () -> Unit,
+    reloadSize: String? = null,
+    onChooseOther: (() -> Unit)? = null
+) {
     GlassScaffold(
         topBar = {
             ScreenTitleBar(icon = null, title = "tl;dh", subtitle = title)
@@ -182,7 +222,12 @@ fun InterruptedScreen(title: String, problem: RunProblem, onRetry: () -> Unit, o
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                PrimaryButton(text = "Erneut versuchen", onClick = onRetry)
+                if (reloadSize != null) {
+                    PrimaryButton(text = "Neu laden · $reloadSize", icon = TldhIcons.Download, onClick = onRetry)
+                } else {
+                    PrimaryButton(text = "Erneut versuchen", onClick = onRetry)
+                }
+                onChooseOther?.let { OutlineButton(text = "Andere Erkennung wählen", onClick = it, modifier = Modifier.fillMaxWidth()) }
                 OutlineButton(text = "Verwerfen", onClick = onDiscard, modifier = Modifier.fillMaxWidth())
             }
         }

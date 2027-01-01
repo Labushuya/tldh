@@ -19,7 +19,7 @@ enum class DiscardReason { EXPIRED, INCOMPLETE, INVALID }
 
 /** Pure decision logic for a job found on start-up; no Android or file access. */
 object JobRecovery {
-    /** Whisper runs allowed before the user is asked instead of restarting automatically. */
+    /** Recognition runs allowed before the user is asked instead of restarting automatically. */
     const val MAX_ATTEMPTS = 2
 
     /** Times a finished result may fail to reach the screen before the user is asked. */

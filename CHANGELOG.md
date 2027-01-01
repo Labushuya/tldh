@@ -7,16 +7,31 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 ## [Unreleased]
 
 ### Added
+- "Schnell": a second recognition, [TinyASR](https://github.com/dkaraush/tinyasr). It is the default for new installations, and the setup loads only its model (34 MB). A voice note of almost 5 minutes took 6 to 12 seconds on three test phones. Word times, listening to a word, marks for uncertain words and the technical details work as with Whisper.
+- Speech without text is no longer silent. Where somebody speaks but no words were recognized, the transcript shows "0:42–1:03 nicht verstanden · anhören"; tapping plays exactly that part. These places come first under "Stellen prüfen", are named in copied text, and if 10 seconds or a tenth of the recording are missing, the result says so above the summary. This works with every recognition; with Whisper, shorter omissions can stay unnoticed.
+- "Schnell" tries places it left out a second time. With the synthetic test voice that recovered half of the missing words; the rest of the text stays as it was.
+- If Whisper is already set up, nothing is loaded or deleted by the update and your recognition stays in use. The start screen offers "Schnell" until you load it or tap "Nicht jetzt". In the settings, models you no longer use can be deleted without touching the one in use.
+- An open voice note remembers its recognition and continues with it after a restart. If that model was deleted in the meantime, the setup asks instead of showing an error.
+- Uncertain dates, times and amounts are marked under "Termine & Zahlen" too, and say "(unsicher erkannt)" in copied notes. Suggested replies leave an uncertain time out instead of confirming it.
+- The settings show the full license texts.
 - A voice note survives a crash or a process kill. Its working copy and state are kept in the app's private storage until the note is closed, discarded or replaced, and are restored on the next start: a finished result comes back with its details, an interrupted transcription runs again once, and after a second interruption the app asks whether to retry or discard.
-- If processing fails for a reason that can go away (storage full, recognition stopped, memory short), tl;dh names the reason and offers "Erneut versuchen" and "Verwerfen" instead of dropping the voice note. Only files it rejects or cannot decode end right away.
+- If processing fails for a reason that can go away (storage full, recognition stopped, memory short), tl;dh names the reason and offers "Erneut versuchen", "Andere Erkennung wählen" and "Verwerfen" instead of dropping the voice note. With another recognition, the same voice note goes on right away.
+- If a recognition understands nothing or fails, tl;dh checks whether its files are damaged. If so, it says that and offers to load them again, instead of claiming that nobody speaks.
+- A recognition that was only loaded in part shows up in the settings with the storage it takes, and can be deleted. Only files it rejects or cannot decode end right away.
 - First use without a model: the voice note is taken over before the download, so it survives leaving or losing the app during setup. Closing the setup asks before it discards the note.
 - A finished result whose audio copy is missing or damaged is still shown; only listening to single words is off, with a note saying so.
 - On Android 13 and newer, Android no longer saves a picture of tl;dh for the recents overview (`setRecentsScreenshotEnabled(false)`). If you open the overview straight from a result, Android still shows the open app live, and older versions show a picture as before. Screenshots stay possible.
 
 ### Changed
+- Sentences, dates and amounts are never joined across a place where speech is missing; "…" shows where a sentence is cut off.
+- "Stellen prüfen" lists times, numbers and negations before conditions and must/can, recognizes durations ("halbe Stunde", "anderthalb", "Minuten") and can show all places instead of the first six.
+- Model downloads name the reason in plain words if something goes wrong (no connection, too little storage, damaged file) and check the free storage first. Cancelling takes effect at once, also while the connection hangs.
+- The start screen shows the chosen mode ("Ausgewogen · bereit") instead of the model name.
+- The progress and the remaining time no longer jump back while a voice note is recognized.
 - On the question about an interrupted voice note, the back gesture only leaves the app. Only "Verwerfen" deletes.
 - A finished result is shown even if storing it fails, and a result that could not be shown twice is not opened automatically again.
 - "Abbrechen" in a progress notification from before a crash ends the voice note instead of starting it again, also when the app already asks whether to retry or discard it. A finished result stays.
+- If an open voice note cannot be read from the phone's storage at the moment, tl;dh tries again and then asks, instead of silently showing the start screen.
 - The note's date is when the voice note came in, also after a restart.
 - Voice-note data is deleted in one place only, with a guard that refuses paths outside the app's job folders, `..` and symbolic links. The original audio is never modified or deleted.
 - Voice notes older than 24 hours are removed on the next start and when returning to the app, with a short message; a running transcription is finished first. `tldh-session-*` folders from earlier versions are removed on start.

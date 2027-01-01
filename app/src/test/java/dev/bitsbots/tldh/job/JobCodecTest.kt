@@ -1,5 +1,6 @@
 package dev.bitsbots.tldh.job
 
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -30,7 +31,9 @@ class JobCodecTest {
             TranscriptWord("Bohreraufsatz", 1_000L, 2_100L, 0.35f),
             TranscriptWord("nicht", null, null, 0.99f)
         ),
+        gaps = listOf(SpeechGap(4_000L, 9_500L), SpeechGap(30_000L, 42_000L)),
         performance = listOf("Display an: 12 s"),
+        modelId = "tinyasr-fr-de",
         modelName = "Base (schnell)",
         elapsedMs = 9_000L,
         resultOpens = 2,
@@ -47,6 +50,23 @@ class JobCodecTest {
     fun nullableFieldsSurviveRoundTrip() {
         val record = JobRecord(id = "abc", status = JobStatus.PREPARING, createdAtMs = 5L, origin = "FILE", title = "t", subtitle = "s")
         assertEquals(record, JobCodec.decode(JobCodec.encode(record)))
+    }
+
+    @Test
+    fun stateFromBeforeTheModelWasStoredStaysReadable() {
+        val old = org.json.JSONObject(JobCodec.encode(sample())).apply { remove("modelId") }.toString()
+        assertEquals(sample().copy(modelId = null), JobCodec.decode(old))
+    }
+
+    @Test
+    fun stateFromBeforeGapsWereStoredStaysReadable() {
+        val old = org.json.JSONObject(JobCodec.encode(sample())).apply { remove("gaps") }.toString()
+        assertEquals(sample().copy(gaps = emptyList()), JobCodec.decode(old))
+    }
+
+    @Test
+    fun unreadableGapsAreDiscardedInsteadOfHidden() {
+        assertNull(JobCodec.decode(org.json.JSONObject(JobCodec.encode(sample())).put("gaps", "none").toString()))
     }
 
     @Test
