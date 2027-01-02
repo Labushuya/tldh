@@ -121,6 +121,9 @@ data class WorkStatus(
 class TldhEngine private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val jobStore = JobStore(File(context.noBackupFilesDir, JOBS_DIR))
+
+    /** One state after the other, in the order they came up: a late write must not replace a newer one or get in its way. */
+    private val storing = Dispatchers.IO.limitedParallelism(1)
     private val modelStore = RecognitionModelStore(context)
     private val deviceProfile = DeviceProfiler.read(context)
     private val phone = Phone(context)
@@ -283,7 +286,7 @@ class TldhEngine private constructor(private val context: Context) {
 
         val prepared = PcmAudioPreparer(context, jobStore.dirOf(created.id)).prepare(pending.audio.uri, metadata.durationMs)
         // Only now is the working copy complete; READY is what lets a restart reuse it.
-        val ready = withContext(Dispatchers.IO) {
+        val ready = withContext(storing) {
             created.copy(
                 status = JobStatus.READY,
                 subtitle = subtitle,
@@ -321,7 +324,7 @@ class TldhEngine private constructor(private val context: Context) {
      */
     private suspend fun countAttempt(record: JobRecord, model: RecognitionModel): JobRecord {
         val counted = record.copy(status = JobStatus.TRANSCRIBING, attempts = record.attempts + 1, modelId = model.id)
-        withContext(Dispatchers.IO) { jobStore.write(counted) }
+        withContext(storing) { jobStore.write(counted) }
         activeRecord = counted
         return counted
     }
@@ -569,7 +572,7 @@ class TldhEngine private constructor(private val context: Context) {
      * Stores the state of a finished result. A failure (full disk) must not keep the result from the
      * user: it is shown from memory, and after a restart the transcription runs again.
      */
-    private suspend fun storeIfPossible(record: JobRecord) = withContext(Dispatchers.IO) {
+    private suspend fun storeIfPossible(record: JobRecord) = withContext(storing) {
         try {
             jobStore.write(record)
         } catch (error: Exception) {
