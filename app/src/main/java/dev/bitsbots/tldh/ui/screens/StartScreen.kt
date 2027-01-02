@@ -53,6 +53,8 @@ data class QuickOffer(val size: String, val error: String?, val onLoad: () -> Un
 fun StartScreen(
     recognition: RecognitionStatus,
     quickOffer: QuickOffer?,
+    /** A recognition on this phone did not pass its test; says which and how. */
+    failedTest: String?,
     toast: String?,
     onOpenFile: () -> Unit,
     onOpenSettings: () -> Unit
@@ -123,6 +125,17 @@ fun StartScreen(
                 )
             }
             BreathingWaveform()
+            failedTest?.let {
+                Group {
+                    IconRow(
+                        icon = TldhIcons.Warning,
+                        iconTint = TldhColors.Danger,
+                        title = it,
+                        subtitle = "Tippen und eine andere Erkennung wählen.",
+                        onClick = onOpenSettings
+                    )
+                }
+            }
             quickOffer?.let { QuickOfferGroup(it) }
             Group {
                 Text(

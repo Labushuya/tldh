@@ -77,12 +77,12 @@ fun ProcessingScreen(info: ProcessingInfo, background: BackgroundCheck, onCancel
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Wird kurz gemacht …",
+                    if (info.cooling) "Dein Handy ist zu warm" else "Wird kurz gemacht …",
                     style = TldhType.Headline,
                     modifier = Modifier.semantics { heading() }
                 )
                 Text(
-                    when (info.stage) {
+                    if (info.cooling) "Die Erkennung startet von selbst, sobald es abgekühlt ist." else when (info.stage) {
                         ProcessingStage.Prepare -> "Audio wird vorbereitet."
                         ProcessingStage.Transcribe -> UiText.remainingText(info.remainingSeconds)
                         ProcessingStage.Summarize -> "Gleich fertig."
@@ -112,13 +112,13 @@ fun ProcessingScreen(info: ProcessingInfo, background: BackgroundCheck, onCancel
                 GroupDivider()
                 val transcribeState = when (info.stage) {
                     ProcessingStage.Prepare -> StepState.Pending
-                    ProcessingStage.Transcribe -> StepState.Active
+                    ProcessingStage.Transcribe -> if (info.cooling) StepState.Pending else StepState.Active
                     ProcessingStage.Summarize -> StepState.Done
                 }
                 StepRow(
                     label = "Transkribieren",
                     state = transcribeState,
-                    trailing = if (transcribeState == StepState.Active) "${info.progress} %" else null,
+                    trailing = if (info.cooling) "wartet" else if (transcribeState == StepState.Active) "${info.progress} %" else null,
                     progress = if (transcribeState == StepState.Active) info.progress / 100f else null
                 )
                 GroupDivider()

@@ -7,6 +7,9 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 ## [Unreleased]
 
 ### Added
+- tl;dh looks at what your phone has left before it starts. If there is too little free memory, the voice note waits and the app says why; with Whisper you can start anyway. On a warm phone it uses fewer processor cores, on a hot one it waits and starts by itself once the phone has cooled down.
+- After loading a recognition, tl;dh tries it on a short German sentence and tells you how long this phone needs for one minute of audio. If the test fails, it says so, and you can choose another one. A waiting voice note starts after a few seconds at the latest.
+- Settings: "Dein Handy" shows what the phone is equipped for, the measured speed, and the reason if something is not possible at the moment.
 - "Schnell": a second recognition, [TinyASR](https://github.com/dkaraush/tinyasr). It is the default for new installations, and the setup loads only its model (34 MB). A voice note of almost 5 minutes took 6 to 12 seconds on three test phones. Word times, listening to a word, marks for uncertain words and the technical details work as with Whisper.
 - Speech without text is no longer silent. Where somebody speaks but no words were recognized, the transcript shows "0:42–1:03 nicht verstanden · anhören"; tapping plays exactly that part. These places come first under "Stellen prüfen", are named in copied text, and if 10 seconds or a tenth of the recording are missing, the result says so above the summary. This works with every recognition; with Whisper, shorter omissions can stay unnoticed.
 - "Schnell" tries places it left out a second time. With the synthetic test voice that recovered half of the missing words; the rest of the text stays as it was.
@@ -23,11 +26,11 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 - On Android 13 and newer, Android no longer saves a picture of tl;dh for the recents overview (`setRecentsScreenshotEnabled(false)`). If you open the overview straight from a result, Android still shows the open app live, and older versions show a picture as before. Screenshots stay possible.
 
 ### Changed
+- Android 10 or newer is required. The update check only offers versions that install on your phone, and says so if a newer one needs a newer Android.
+- At least two processor cores stay free, and the recognition steps behind the app you are using. "Schnell" uses at most three cores.
 - Sentences, dates and amounts are never joined across a place where speech is missing; "…" shows where a sentence is cut off.
 - "Stellen prüfen" lists times, numbers and negations before conditions and must/can, recognizes durations ("halbe Stunde", "anderthalb", "Minuten") and can show all places instead of the first six.
 - Model downloads name the reason in plain words if something goes wrong (no connection, too little storage, damaged file) and check the free storage first. Cancelling takes effect at once, also while the connection hangs.
-- Android 10 or newer is required. The update check only offers versions that install on your phone, and says so if a newer one needs a newer Android.
-- At least two processor cores stay free, and the recognition steps behind the app you are using. "Schnell" uses at most three cores.
 - The start screen shows the chosen mode ("Ausgewogen · bereit") instead of the model name.
 - The progress and the remaining time no longer jump back while a voice note is recognized.
 - On the question about an interrupted voice note, the back gesture only leaves the app. Only "Verwerfen" deletes.

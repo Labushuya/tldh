@@ -32,8 +32,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bitsbots.tldh.analysis.ReplyTone
+import dev.bitsbots.tldh.device.DeviceTier
+import dev.bitsbots.tldh.engine.RunFailures
 import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.WhisperDecoding
 import dev.bitsbots.tldh.transcription.downloadLabel
@@ -42,6 +45,7 @@ import dev.bitsbots.tldh.transcription.storageLabel
 import dev.bitsbots.tldh.ui.BackgroundCheck
 import dev.bitsbots.tldh.ui.BackgroundChecks
 import dev.bitsbots.tldh.ui.ModelUiState
+import dev.bitsbots.tldh.ui.UiText
 import dev.bitsbots.tldh.ui.UpdateController
 import dev.bitsbots.tldh.ui.UpdateUiState
 import dev.bitsbots.tldh.ui.components.GhostButton
@@ -67,9 +71,19 @@ private val toneSamples = mapOf(
     ReplyTone.FOERMLICH to "Am Samstag passt es mir, ich bin gerne dabei."
 )
 
+/** What the settings show about the phone. */
+class PhoneInfo(
+    val tier: DeviceTier,
+    val ramGb: Int,
+    /** Why something does not run here, or not at the moment. */
+    val readNotes: () -> List<String>,
+    val onMeasure: () -> Unit
+)
+
 @Composable
 fun SettingsScreen(
     models: ModelUiState,
+    phone: PhoneInfo,
     onSelectModel: (RecognitionModel) -> Unit,
     onDeleteModels: (List<RecognitionModel>) -> Unit,
     autoThreads: Int,
@@ -98,6 +112,7 @@ fun SettingsScreen(
         ) {
             if (!background.ok) BackgroundSection(background)
             RecognitionSection(models, onSelectModel, onDeleteRequest = { confirmDelete = true }, autoThreads, threadChoice, onThreadChoice)
+            PhoneSection(phone, models)
             RepliesSettings(tone, onToneChange, markUncertain, onMarkUncertainChange)
             if (updates != null) UpdatesSection(updates, appVersion)
             PrivacySection()
@@ -152,6 +167,8 @@ private fun RecognitionSection(
                     onSelect = onSelectModel,
                     statusFor = { spec ->
                         when {
+                            spec == models.testing -> "Kurzer Test läuft" to false
+                            spec in models.failed -> "Test nicht bestanden · ${spec.storageLabel}" to false
                             spec == models.active -> "Aktiv · ${spec.storageLabel}" to true
                             spec in models.installed -> "Geladen · ${spec.storageLabel}" to false
                             spec in models.unfinished -> "Nicht vollständig geladen · ${megabytes(models.bytesOf(spec))} belegt" to false
@@ -182,7 +199,7 @@ private fun RecognitionSection(
                             text = if (models.unused.isEmpty()) "Modell löschen" else "Ungenutzte löschen",
                             onClick = onDeleteRequest,
                             contentColor = TldhColors.Danger,
-                            enabled = models.download == null
+                            enabled = !models.busy
                         )
                     }
                 }
@@ -197,6 +214,60 @@ private fun RecognitionSection(
             color = TldhColors.TextMuted,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
+    }
+}
+
+/** What this phone can do and how fast it is, in plain words. */
+@Composable
+private fun PhoneSection(phone: PhoneInfo, models: ModelUiState) {
+    // Read again when the user comes back (other apps closed, phone cooled down) and after a test.
+    var notes by remember { mutableStateOf(emptyList<String>()) }
+    LifecycleResumeEffect(models.testing, models.installed) {
+        notes = phone.readNotes()
+        onPauseOrDispose { }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel("Dein Handy")
+        Group {
+            IconRow(
+                icon = TldhIcons.Phone,
+                title = "Ausstattung: ${phone.tier.label}",
+                subtitle = "${phone.ramGb} GB Arbeitsspeicher. " + when (phone.tier) {
+                    DeviceTier.FULL -> "Genug für alle Erkennungen von tl;dh."
+                    DeviceTier.BASE -> "„Schnell“ passt am besten zu diesem Handy. Größere Erkennungen brauchen mehr Arbeitsspeicher und deutlich länger."
+                }
+            )
+            models.active?.let { active ->
+                GroupDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 56.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    val result = models.tests[active]
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Tempo mit „${active.qualityLabel}“", style = TldhType.Row)
+                        Text(
+                            when {
+                                models.testing == active -> "Wird gemessen …"
+                                result == null -> "Noch nicht gemessen."
+                                !result.passed -> RunFailures.testVerdict(active, result.outcome)
+                                else -> result.msPerMinute?.let { UiText.speed(it) } ?: "Noch nicht gemessen."
+                            },
+                            style = TldhType.Small.tabular(),
+                            color = if (result?.passed == false) TldhColors.Danger else TldhColors.TextMuted
+                        )
+                    }
+                    if (models.testing == active) Spinner(Modifier.padding(end = 12.dp)) else GhostButton(text = "Messen", onClick = phone.onMeasure, enabled = !models.busy)
+                }
+            }
+            notes.forEach { note ->
+                GroupDivider()
+                IconRow(icon = TldhIcons.Warning, iconTint = TldhColors.Danger, title = note)
+            }
+        }
     }
 }
 
@@ -304,6 +375,8 @@ private fun UpdatesSection(updates: UpdateController, appVersion: String) {
                         UpdateUiState.Idle -> (if (updates.configured) "Prüfung nur auf Knopfdruck" else "Update-Quelle im Build nicht gesetzt") to TldhColors.TextMuted
                         UpdateUiState.Checking -> "Suche nach Updates …" to TldhColors.TextMuted
                         UpdateUiState.UpToDate -> "Du hast die neueste Version" to TldhColors.Success
+                        is UpdateUiState.NeedsNewerAndroid ->
+                            "Du hast die neueste Version für dein Handy. Version ${state.version} braucht ein neueres Android." to TldhColors.TextMuted
                         is UpdateUiState.Available -> "Version ${state.update.version} verfügbar" to TldhColors.Text
                         is UpdateUiState.Downloading -> "Wird geladen · ${(state.progress * 100).toInt()} %" to TldhColors.TextMuted
                         is UpdateUiState.ReadyToInstall -> "Geladen und geprüft (SHA-256)" to TldhColors.Success
@@ -372,11 +445,10 @@ private val licenses = listOf(
     License("Rust-Standardbibliothek · MIT License oder Apache License 2.0 · Copyright (c) The Rust Project Contributors", "rust-standard-library.txt"),
     License("whisper.cpp · MIT License · Copyright (c) 2023-2026 The ggml authors", "whisper.cpp-MIT.txt"),
     License("OpenAI Whisper-Modelle · MIT License · Copyright (c) 2022 OpenAI", "openai-whisper-MIT.txt"),
+    License("Testsatz, gesprochen von Thorsten Müller · CC0 1.0 (gemeinfrei) · huggingface.co/datasets/Thorsten-Voice/TV-44kHz-Full", "CC0-1.0.txt"),
     License("Bricolage Grotesque · SIL Open Font License 1.1 · The Bricolage Grotesque Project Authors", "BricolageGrotesque-OFL.txt"),
     License("AndroidX, Jetpack Compose, Kotlin · Apache License 2.0", "Apache-2.0.txt")
 )
-                        is UpdateUiState.NeedsNewerAndroid ->
-                            "Du hast die neueste Version für dein Handy. Version ${state.version} braucht ein neueres Android." to TldhColors.TextMuted
 
 @Composable
 private fun LicenseDialog(license: License, onDismiss: () -> Unit) {

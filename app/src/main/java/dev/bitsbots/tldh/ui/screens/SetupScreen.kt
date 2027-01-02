@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -100,6 +101,17 @@ fun SetupScreen(
                             color = TldhColors.TextMuted
                         )
                     }
+                    models.testing != null -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Spinner()
+                            Text("Kurzer Test auf deinem Handy", style = TldhType.Label)
+                        }
+                        Text(
+                            "Dauert ein paar Sekunden. Danach wird deine Sprachnachricht verarbeitet.",
+                            style = TldhType.Caption,
+                            color = TldhColors.TextMuted
+                        )
+                    }
                     selected in models.installed -> PrimaryButton(
                         text = "Verwenden und loslegen",
                         onClick = { onUseInstalled(selected) }
@@ -140,10 +152,14 @@ fun SetupScreen(
                 } else {
                     ModelOptions(
                         models = choice,
-                        selected = download?.spec ?: selected,
+                        selected = download?.spec ?: models.testing ?: selected,
                         onSelect = { selectedId = it.id },
                         statusFor = { spec ->
-                            if (spec in models.installed) "Bereits geladen" to true else "${spec.downloadLabel} Download, einmalig" to false
+                            when {
+                                spec in models.failed -> "Geladen · Test nicht bestanden" to false
+                                spec in models.installed -> "Bereits geladen" to true
+                                else -> "${spec.downloadLabel} Download, einmalig" to false
+                            }
                         }
                     )
                 }
@@ -202,6 +218,7 @@ fun ErrorScreen(title: String, message: String, onOpenFile: () -> Unit, onClose:
  * is no close icon.
  *
  * @param reloadSize set if a retry needs the recognition to be loaded again first.
+ * @param onTryAnyway set if the phone is short of something and the user may decide.
  * @param onChooseOther null if there is no other recognition or it would not help.
  */
 @Composable
@@ -211,6 +228,7 @@ fun InterruptedScreen(
     onRetry: () -> Unit,
     onDiscard: () -> Unit,
     reloadSize: String? = null,
+    onTryAnyway: (() -> Unit)? = null,
     onChooseOther: (() -> Unit)? = null
 ) {
     GlassScaffold(
@@ -227,6 +245,7 @@ fun InterruptedScreen(
                 } else {
                     PrimaryButton(text = "Erneut versuchen", onClick = onRetry)
                 }
+                onTryAnyway?.let { OutlineButton(text = "Trotzdem versuchen", onClick = it, modifier = Modifier.fillMaxWidth()) }
                 onChooseOther?.let { OutlineButton(text = "Andere Erkennung wählen", onClick = it, modifier = Modifier.fillMaxWidth()) }
                 OutlineButton(text = "Verwerfen", onClick = onDiscard, modifier = Modifier.fillMaxWidth())
             }

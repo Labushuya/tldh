@@ -46,13 +46,19 @@ Details: [docs/privacy.md](docs/privacy.md).
 
 Download `tldh-<version>.apk` from the [latest release](https://github.com/Labushuya/tldh/releases/latest) and open it. Later updates come from inside the app (**Einstellungen → Updates → Prüfen**); every APK is checked against its SHA-256 before Android's installer opens. No background polling, no silent installs.
 
-Requirements: Android 9 or newer on a 64-bit ARM phone (arm64-v8a). On first use the app downloads a recognition model. "Schnell" is the default; the others can be chosen in the settings:
+Requirements: Android 10 or newer on a 64-bit ARM phone (arm64-v8a). "Schnell" runs on every such phone and needs about 150 MB of memory while it works. The Whisper models need about 285 and 490 MB, and tl;dh wants at least 1.5 GB to stay free besides them, which is tight on phones with 4 GB. On first use the app downloads a recognition model. "Schnell" is the default; the others can be chosen in the settings:
 
 | Mode | Download | For |
 |---|---:|---|
 | **Schnell** · TinyASR French/German | 34 MB | every arm64 phone: a 5-minute note takes about 6 to 12 seconds on the phones we measured |
 | Ausgewogen · Whisper base (q5_1) | 60 MB | every arm64 phone |
 | Genau · Whisper small (q5_1) | 190 MB | phones with dotprod/fp16 CPU and ≥ 6 GB RAM; clearly fewer mishearings than Ausgewogen, but the slowest |
+
+tl;dh goes by what your phone has left at the moment, so Android and your other apps stay fluent:
+
+- After loading a model it tries it on a short German sentence and tells you how long this phone needs for one minute of audio (**Einstellungen → Dein Handy**).
+- Before every voice note it looks at the free memory. If a model would take too much, it says so and the voice note waits. With Whisper you can start anyway.
+- Two processor cores always stay free, and the recognition steps behind the app in front. On a warm phone it uses fewer cores; on a hot one it waits and starts by itself once the phone has cooled down.
 
 After an update from a version with Whisper only, everything stays as it was: tl;dh keeps using your model, offers "Schnell" on the start screen and loads it only when you tap. Models you no longer use can be deleted in the settings.
 
@@ -97,4 +103,4 @@ The separate [STT bench](stt-bench/README.md) app compares speech-to-text engine
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Third-party components (TinyASR, Silero VAD, whisper.cpp, Whisper models, Bricolage Grotesque) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MIT, see [LICENSE](LICENSE). Third-party components (TinyASR, Silero VAD, whisper.cpp, Whisper models, Bricolage Grotesque, a test sentence by Thorsten Müller) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

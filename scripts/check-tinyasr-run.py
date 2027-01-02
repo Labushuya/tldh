@@ -85,6 +85,8 @@ def main() -> None:
     problems = []
     if text != SENTENCE:
         problems.append(f"understood {text!r} instead of {SENTENCE!r}")
+    if lines[:1] != [{"type": "ready"}]:
+        problems.append('the first line is not {"type":"ready"}')
     if not lines or lines[-1] != {"type": "done"}:
         problems.append('the last line is not {"type":"done"}')
     if not any(line["type"] == "speech" and line["sections"] for line in lines):

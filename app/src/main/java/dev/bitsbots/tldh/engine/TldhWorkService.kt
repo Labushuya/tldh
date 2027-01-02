@@ -126,8 +126,9 @@ class TldhWorkService : Service() {
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && status.transcribing) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
             } else {
-                startForeground(WorkNotifications.ID_WORK, notification)
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             }
+            startForeground(WorkNotifications.ID_WORK, notification, type)
             inForeground = true
             foregroundAsTranscription = status.transcribing
         } catch (refused: RuntimeException) {
@@ -201,6 +202,8 @@ object WorkNotifications {
         val (title, text) = when (outcome) {
             is TldhUiState.Result -> "Zusammenfassung fertig" to "Antippen, um die Sprachnachricht zu lesen."
             TldhUiState.NeedsModel -> "Sprachnachricht wartet" to "Antippen, um die Erkennung einzurichten."
+            // The reason is tl;dh's own text and says nothing about the voice note.
+            is TldhUiState.Interrupted -> outcome.problem.headline to "Deine Sprachnachricht wartet. Antippen für Details."
             else -> "Das hat nicht geklappt" to "Antippen für Details."
         }
         val notification = NotificationCompat.Builder(context, CHANNEL_DONE)

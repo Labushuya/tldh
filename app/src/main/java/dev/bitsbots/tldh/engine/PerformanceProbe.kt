@@ -29,19 +29,21 @@ class PerformanceProbe(context: Context, private val isVisible: () -> Boolean) {
     @Synchronized
     fun sample(progress: Int) {
         val pid = pid
+        val threads = pid?.let { threads(it) }.orEmpty()
         val sample = PerfSample(
             atMs = SystemClock.elapsedRealtime(),
             phase = phase(),
             progress = progress,
-            threadCpus = pid?.let { threadCpus(it) }.orEmpty(),
+            threadCpus = threads.filter { it.state == 'R' }.ifEmpty { threads }.map { it.cpu },
             allowedCpus = pid?.let { status(it, "Cpus_allowed_list") },
             cpuset = pid?.let { readLine(File("/proc/$it/cpuset")) },
             appCpuset = readLine(File("/proc/self/cpuset")),
-            clusterKhz = clusters.map { readLong(File("/sys/devices/system/cpu/cpu${it.cpus.first()}/cpufreq/scaling_cur_freq")) }
+            clusterKhz = clusters.map { readLong(File("/sys/devices/system/cpu/cpu${it.cpus.first()}/cpufreq/scaling_cur_freq")) },
+            nice = threads.mapNotNull { it.nice }.minOrNull()
         )
         samples += sample
         if (BuildConfig.DEBUG) {
-            Log.d(TAG, "t=${sample.atMs} ${sample.phase} p=$progress pid=$pid cpus=${sample.threadCpus} allowed=${sample.allowedCpus} cpuset=${sample.cpuset} khz=${sample.clusterKhz} app=${sample.appCpuset}")
+            Log.d(TAG, "t=${sample.atMs} ${sample.phase} p=$progress pid=$pid cpus=${sample.threadCpus} allowed=${sample.allowedCpus} cpuset=${sample.cpuset} nice=${sample.nice} khz=${sample.clusterKhz} app=${sample.appCpuset}")
         }
     }
 
@@ -54,12 +56,8 @@ class PerformanceProbe(context: Context, private val isVisible: () -> Boolean) {
         else -> RunPhase.BACKGROUND
     }
 
-    private fun threadCpus(pid: Int): List<Int> {
-        val tasks = File("/proc/$pid/task").listFiles().orEmpty()
-        val threads = tasks.mapNotNull { task -> readLine(File(task, "stat"))?.let(ProcStat::parse) }
-        val running = threads.filter { it.state == 'R' }
-        return (running.ifEmpty { threads }).map { it.cpu }
-    }
+    private fun threads(pid: Int): List<ProcStat> =
+        File("/proc/$pid/task").listFiles().orEmpty().mapNotNull { task -> readLine(File(task, "stat"))?.let(ProcStat::parse) }
 
     private fun status(pid: Int, key: String): String? = runCatching {
         File("/proc/$pid/status").useLines { lines ->

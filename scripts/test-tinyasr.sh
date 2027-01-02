@@ -24,4 +24,4 @@ done
 
 PROGRAM="$CARGO_TARGET_DIR/release/tinyasr-cli"
 [ -f "$PROGRAM.exe" ] && PROGRAM="$PROGRAM.exe"
-python3 "$ROOT_DIR/scripts/check-tinyasr-run.py" "$PROGRAM" "$MODEL_DIR" "$ROOT_DIR/.github/smoke/sentence-de.ulaw"
+python3 "$ROOT_DIR/scripts/check-tinyasr-run.py" "$PROGRAM" "$MODEL_DIR" "$ROOT_DIR/app/src/main/assets/sentence-de.ulaw"

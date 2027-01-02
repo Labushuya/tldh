@@ -3,6 +3,8 @@ package dev.bitsbots.tldh.transcription
 import android.content.Context
 import android.util.Log
 import dev.bitsbots.tldh.BuildConfig
+import dev.bitsbots.tldh.device.DeviceLimits
+import dev.bitsbots.tldh.device.RunVerdict
 import kotlinx.coroutines.runInterruptible
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -28,6 +30,8 @@ class RecognitionRequest(
 /** What a run reports while it works, from threads of its own. */
 class RecognitionListener(
     val onStarted: (Process) -> Unit = {},
+    /** The model is loaded and the work on the audio begins. Not every recognizer says so. */
+    val onReady: () -> Unit = {},
     /** The next recognized piece of text. */
     val onText: (String) -> Unit = {},
     /** 0..100 */
@@ -67,6 +71,9 @@ object Recognizers {
     }
 }
 
+/** The phone cannot take on [model] right now; nothing was started. */
+class PhoneNotReadyException(val model: RecognitionModel, val verdict: RunVerdict) : IllegalStateException(verdict.name)
+
 /** A recognizer ended with an error. Exit codes above 128 mean it was killed by a signal. */
 class RecognizerExitException(val exitCode: Int, message: String) : IllegalStateException(message) {
     /** 128 + SIGKILL: Android ended the process, usually because memory ran out. */
@@ -87,6 +94,36 @@ internal object CliProcess {
     private const val READERS_WAIT_MS = 10_000L
     private const val KILL_WAIT_SECONDS = 2L
 
+    /**
+     * Starts a process that steps behind the app and its user interface ([DeviceLimits.RECOGNIZER_NICE]).
+     *
+     * On Linux every thread has its own nice value, and a new process takes over that of the thread that starts
+     * it, then hands it on to all its threads. So a thread is made for just that. Changing the value afterwards
+     * would only reach the process's first thread. The process stays in the app's CPU group.
+     */
+    internal fun startBehindTheApp(builder: ProcessBuilder): Process {
+        var started: Result<Process>? = null
+        thread(name = "recognizer-start") {
+            runCatching { android.os.Process.setThreadPriority(DeviceLimits.RECOGNIZER_NICE) }
+                .onFailure { Log.w(TAG, "Recognizer runs with normal priority", it) }
+            started = runCatching { builder.start() }
+        }.join()
+        return started!!.getOrThrow()
+    }
+
+    /**
+     * Ends recognizers that outlived an earlier app process. Normally Android does that; but two of them at the
+     * same time must never happen. Call once at the start, before anything runs. Blocking.
+     */
+    fun endLeftovers(executables: List<File>) {
+        val paths = executables.map { it.absolutePath }
+        File("/proc").listFiles { file -> file.name.all(Char::isDigit) }.orEmpty().forEach { process ->
+            // An app only sees its own processes here. The arguments are separated by zero bytes.
+            val program = runCatching { File(process, "cmdline").readText().substringBefore('\u0000') }.getOrNull()
+            if (program != null && program in paths) android.os.Process.killProcess(process.name.toInt())
+        }
+    }
+
     /** Returns once the process has ended without an error and everything it printed was handed over. */
     suspend fun run(
         name: String,
@@ -96,7 +133,7 @@ internal object CliProcess {
         onStdout: (String) -> Unit,
         onStderr: (String) -> Unit = {}
     ) {
-        val process = ProcessBuilder(command).directory(request.workDir).start()
+        val process = startBehindTheApp(ProcessBuilder(command).directory(request.workDir))
         try {
             runCatching { onStarted(process) }
             val stderrTail = ArrayDeque<String>()

@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bitsbots.tldh.analysis.ReplyTone
+import dev.bitsbots.tldh.engine.RunFailures
 import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.share.SharedAudio
 import dev.bitsbots.tldh.transcription.TinyAsrGerman
@@ -36,6 +37,7 @@ import dev.bitsbots.tldh.transcription.downloadLabel
 import dev.bitsbots.tldh.ui.screens.ConfirmDialog
 import dev.bitsbots.tldh.ui.screens.ErrorScreen
 import dev.bitsbots.tldh.ui.screens.InterruptedScreen
+import dev.bitsbots.tldh.ui.screens.PhoneInfo
 import dev.bitsbots.tldh.ui.screens.ProcessingScreen
 import dev.bitsbots.tldh.ui.screens.QuickOffer
 import dev.bitsbots.tldh.ui.screens.RecognitionStatus
@@ -125,7 +127,7 @@ fun TldhApp(
     }
     val background = rememberBackgroundCheck(notificationsAsked)
     val threadChoice by engine.threadChoice.collectAsStateWithLifecycle()
-    val working = flow is TldhUiState.Processing || models.download != null
+    val working = flow is TldhUiState.Processing || models.busy
     LaunchedEffect(working) {
         if (working &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -184,6 +186,8 @@ fun TldhApp(
     val recognition = when {
         !models.runtimeAvailable -> RecognitionStatus("Nicht verfügbar", StatusTone.Unavailable)
         models.download != null -> RecognitionStatus("Wird geladen · ${((models.download?.progress ?: 0f) * 100).toInt()} %", StatusTone.Busy)
+        models.testing != null -> RecognitionStatus("Kurzer Test", StatusTone.Busy)
+        models.active in models.failed -> RecognitionStatus("${models.active?.qualityLabel} · Test nicht bestanden", StatusTone.Attention)
         else -> models.active?.let { RecognitionStatus("${it.qualityLabel} · bereit", StatusTone.Ready) }
             ?: RecognitionStatus("Nicht eingerichtet", StatusTone.Attention)
     }
@@ -224,7 +228,8 @@ fun TldhApp(
                 models = models,
                 onSelectModel = { spec -> if (spec in models.installed) engine.activateModel(spec) else engine.downloadModel(spec) },
                 onDeleteModels = { engine.deleteModels(it) },
-                autoThreads = engine.autoThreads,
+                phone = PhoneInfo(engine.phoneTier, engine.phoneRamGb, readNotes = { engine.phoneNotes() }, onMeasure = { engine.measureSpeed() }),
+                autoThreads = engine.autoThreads((models.active ?: models.recommended).engine),
                 threadChoice = threadChoice,
                 onThreadChoice = { engine.setThreadChoice(it) },
                 background = background,
@@ -245,6 +250,7 @@ fun TldhApp(
                 TldhUiState.Idle -> StartScreen(
                     recognition = recognition,
                     quickOffer = quickOffer,
+                    failedTest = models.failed.firstNotNullOfOrNull { model -> models.tests[model]?.let { RunFailures.testVerdict(model, it.outcome) } },
                     toast = toast,
                     onOpenFile = { openFile() },
                     onOpenSettings = { showSettings = true }
@@ -294,6 +300,7 @@ fun TldhApp(
                     problem = state.problem,
                     reloadSize = state.triedWith?.takeIf { state.damaged }?.downloadLabel,
                     onRetry = { if (state.damaged) engine.reloadRecognition() else engine.retryInterrupted() },
+                    onTryAnyway = { engine.tryAnyway() }.takeIf { state.mayInsist },
                     onChooseOther = { engine.chooseOtherRecognition() }.takeIf { state.triedWith != null && models.offered.any { it != state.triedWith } },
                     onDiscard = { engine.discardInterrupted() }
                 )

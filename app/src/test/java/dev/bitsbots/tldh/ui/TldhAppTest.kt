@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Looper
+import android.os.PowerManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
@@ -33,8 +34,12 @@ import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.job.JobStatus
 import dev.bitsbots.tldh.job.JobStore
 import dev.bitsbots.tldh.transcription.SpeechGap
+import dev.bitsbots.tldh.transcription.TestOutcome
+import dev.bitsbots.tldh.transcription.TestResult
+import dev.bitsbots.tldh.transcription.TestResults
 import dev.bitsbots.tldh.transcription.TinyAsrGerman
 import dev.bitsbots.tldh.transcription.TranscriptWord
+import dev.bitsbots.tldh.transcription.WhisperModelCatalog
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -218,6 +223,87 @@ class TldhAppTest : EngineTestBase() {
             compose.onNodeWithText("Löschen").performClick()
             awaitText("Modell löschen")
             compose.onNodeWithText("Nicht geladen · 34 MB Download", substring = true).assertExists()
+        }
+    }
+
+    @Test
+    fun aVoiceNoteThatWaitsForMemoryOffersAllWaysOn() {
+        phone(ramGb = 3.6, freeMb = 1_000)
+        storedJob(JobStatus.READY)
+        inApp {
+            awaitText("Gerade ist wenig Arbeitsspeicher frei")
+            listOf("Erneut versuchen", "Trotzdem versuchen", "Andere Erkennung wählen", "Verwerfen").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+            compose.onNodeWithText("Technischer Grund", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("Trotzdem versuchen").performClick()
+            awaitUi { state is TldhUiState.Result }
+        }
+    }
+
+    @Test
+    fun aHotPhoneIsNamedAndTheRunCanBeCancelled() {
+        phone(heat = PowerManager.THERMAL_STATUS_SEVERE)
+        storedJob(JobStatus.READY)
+        inApp {
+            awaitText("Dein Handy ist zu warm")
+            compose.onNodeWithText("Die Erkennung startet von selbst, sobald es abgekühlt ist.").assertIsDisplayed()
+            compose.onNodeWithText("wartet").assertExists()
+            compose.onNodeWithText("Abbrechen").performClick()
+            awaitUi { files().isEmpty() }
+            assertEquals(TldhUiState.Idle, state)
+        }
+    }
+
+    private fun openSettings() {
+        awaitText("So geht's")
+        compose.onNodeWithContentDescription("Einstellungen").performClick()
+        awaitText("Dein Handy")
+    }
+
+    @Test
+    fun theSettingsShowThePhoneAndItsSpeed() {
+        TestResults(app.getSharedPreferences("tldh_settings", 0)).put(WhisperModelCatalog.base, TestResult(TestOutcome.PASSED, 14_900))
+        inApp {
+            openSettings()
+            compose.onNodeWithText("Ausstattung: Voll").assertExists()
+            compose.onNodeWithText("8 GB Arbeitsspeicher. Genug für alle Erkennungen von tl;dh.").assertExists()
+            compose.onNodeWithText("Tempo mit „Ausgewogen“").assertExists()
+            compose.onNodeWithText("Dieses Handy braucht für 1 Minute Audio etwa 15 Sekunden.").assertExists()
+            compose.onNodeWithText("gerade", substring = true).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun theSettingsOfASmallPhoneSayWhatIsInTheWayAndMeasureOnRequest() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(TinyAsrGerman)
+        phone(ramGb = 2.7, freeMb = 900)
+        killProcess()
+        inApp {
+            openSettings()
+            compose.onNodeWithText("Ausstattung: Basis").assertExists()
+            compose.onNodeWithText("3 GB Arbeitsspeicher. „Schnell“ passt am besten", substring = true).assertExists()
+            compose.onNodeWithText("Für „Ausgewogen“ ist gerade zu wenig Arbeitsspeicher frei.").assertExists()
+            compose.onNodeWithText("Noch nicht gemessen.").assertExists()
+            selfTestOutput(QUICK_WORDS, QUICK_DONE)
+            compose.onNodeWithText("Messen").performScrollTo().performClick()
+            awaitText("„Schnell“ hat auf diesem Handy einen einfachen Testsatz nicht verstanden.")
+            compose.onNodeWithText("Test nicht bestanden · 39 MB", substring = true).assertExists()
+        }
+    }
+
+    @Test
+    fun theStartScreenLeadsFromAFailedTestToTheOtherRecognitions() {
+        installModel(TinyAsrGerman)
+        TestResults(app.getSharedPreferences("tldh_settings", 0)).put(TinyAsrGerman, TestResult(TestOutcome.CRASHED))
+        engine.activateModel(TinyAsrGerman)
+        inApp {
+            awaitText("„Schnell“ ist auf diesem Handy bei einem einfachen Testsatz abgebrochen.")
+            compose.onNodeWithText("Schnell · Test nicht bestanden").assertExists()
+            // Scrolled to, it can lie behind the button at the bottom; a user would scroll on.
+            compose.onNodeWithText("„Schnell“ ist auf diesem Handy bei einem einfachen Testsatz abgebrochen.").performSemanticsAction(SemanticsActions.OnClick)
+            awaitText("Dein Handy")
+            compose.onNode(hasText("Ausgewogen") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+            awaitUi { engine.models.value.active == WhisperModelCatalog.base }
         }
     }
 

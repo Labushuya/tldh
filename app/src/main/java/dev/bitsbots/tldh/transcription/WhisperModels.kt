@@ -1,5 +1,8 @@
 package dev.bitsbots.tldh.transcription
 
+import dev.bitsbots.tldh.device.DeviceLimits
+import dev.bitsbots.tldh.device.PhoneNeeds
+
 /**
  * Whisper models for whisper.cpp, downloaded on demand from a pinned Hugging Face revision and
  * verified by size and SHA-256. Quantized (q5_1) variants keep download size and RAM low enough for
@@ -12,7 +15,8 @@ data class WhisperModelSpec(
     val fileName: String,
     val sha256: String,
     val sizeBytes: Long,
-    override val description: String
+    override val description: String,
+    override val needs: PhoneNeeds
 ) : RecognitionModel {
     val url: String get() = "https://huggingface.co/ggerganov/whisper.cpp/resolve/$HF_REVISION/$fileName"
     override val engine: RecognitionEngine get() = RecognitionEngine.WHISPER
@@ -61,14 +65,15 @@ object WhisperDecoding {
 
     /**
      * Threads = the phone's fast cores. Big.LITTLE chips (e.g. 1 prime + 4 performance + 3
-     * efficiency cores) get slower when the threads also wait on efficiency cores.
+     * efficiency cores) get slower when the threads also wait on efficiency cores. What a run gets of
+     * them is decided in [dev.bitsbots.tldh.device.RunCheck].
      */
     fun threadsFor(coreMaxFreqKhz: List<Long>): Int {
         val known = coreMaxFreqKhz.filter { it > 0 }
-        if (known.isEmpty()) return DEFAULT_THREADS
+        if (known.isEmpty()) return DeviceLimits.DEFAULT_THREADS
         val fastest = known.max()
-        val fastCores = known.count { it >= fastest * FAST_CORE_SHARE }
-        return fastCores.coerceIn(MIN_THREADS, MAX_THREADS)
+        val fastCores = known.count { it >= fastest * DeviceLimits.FAST_CORE_SHARE }
+        return fastCores.coerceIn(DeviceLimits.MIN_THREADS, DeviceLimits.WHISPER_MAX_THREADS)
     }
 
     /** Stored choice for "automatic"; any other value is a fixed thread count for testing. */
@@ -76,16 +81,11 @@ object WhisperDecoding {
 
     /** Automatic plus up to two lower counts: fewer threads can be faster when Android hides cores. */
     fun threadOptions(auto: Int): List<Int> =
-        listOf(AUTO) + (auto - 1 downTo auto - 2).filter { it >= MIN_THREADS }
+        listOf(AUTO) + (auto - 1 downTo auto - 2).filter { it >= DeviceLimits.MIN_THREADS }
 
     /** The thread count for a run; a stored count that is no longer offered falls back to automatic. */
     fun resolveThreads(choice: Int, auto: Int): Int =
         if (choice != AUTO && choice in threadOptions(auto)) choice else auto
-
-    private const val DEFAULT_THREADS = 4
-    private const val MIN_THREADS = 2
-    private const val MAX_THREADS = 6
-    private const val FAST_CORE_SHARE = 0.7
 }
 
 object WhisperModelCatalog {
@@ -96,7 +96,8 @@ object WhisperModelCatalog {
         fileName = "ggml-base-q5_1.bin",
         sha256 = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
         sizeBytes = 59_707_625L,
-        description = "Läuft auch auf älteren Handys flott. Gute Erkennung bei klarer Sprache."
+        description = "Läuft auch auf älteren Handys flott. Gute Erkennung bei klarer Sprache.",
+        needs = PhoneNeeds(memory = DeviceLimits.WHISPER_BASE_MEMORY, triesAnyway = true)
     )
 
     val small = WhisperModelSpec(
@@ -106,7 +107,8 @@ object WhisperModelCatalog {
         fileName = "ggml-small-q5_1.bin",
         sha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
         sizeBytes = 190_085_487L,
-        description = "Deutlich weniger Verhörer und robuster bei Hintergrundgeräuschen, braucht aber mehr Rechenzeit."
+        description = "Deutlich weniger Verhörer und robuster bei Hintergrundgeräuschen, braucht aber mehr Rechenzeit.",
+        needs = PhoneNeeds(memory = DeviceLimits.WHISPER_SMALL_MEMORY, triesAnyway = true)
     )
 
     val models: List<WhisperModelSpec> = listOf(base, small)

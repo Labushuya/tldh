@@ -8,6 +8,12 @@ import dev.bitsbots.tldh.BuildConfig
 import dev.bitsbots.tldh.audio.AudioIngestException
 import dev.bitsbots.tldh.audio.AudioIngestor
 import dev.bitsbots.tldh.audio.WaveformSampler
+import dev.bitsbots.tldh.device.DeviceLimits
+import dev.bitsbots.tldh.device.DeviceTier
+import dev.bitsbots.tldh.device.Phone
+import dev.bitsbots.tldh.device.PhoneState
+import dev.bitsbots.tldh.device.RunCheck
+import dev.bitsbots.tldh.device.RunVerdict
 import dev.bitsbots.tldh.job.DiscardReason
 import dev.bitsbots.tldh.job.JobMeta
 import dev.bitsbots.tldh.job.JobRecord
@@ -17,20 +23,28 @@ import dev.bitsbots.tldh.job.JobStore
 import dev.bitsbots.tldh.job.Recovery
 import dev.bitsbots.tldh.job.RecoveryAction
 import dev.bitsbots.tldh.summarization.RuleBasedSummaryEngine
+import dev.bitsbots.tldh.transcription.CliProcess
 import dev.bitsbots.tldh.transcription.DamagedModelException
 import dev.bitsbots.tldh.transcription.DeviceProfiler
 import dev.bitsbots.tldh.transcription.PcmAudioPreparer
+import dev.bitsbots.tldh.transcription.PhoneNotReadyException
 import dev.bitsbots.tldh.transcription.RecognitionEngine
 import dev.bitsbots.tldh.transcription.RecognitionListener
 import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.RecognitionModelStore
 import dev.bitsbots.tldh.transcription.RecognitionModels
 import dev.bitsbots.tldh.transcription.RecognitionRequest
+import dev.bitsbots.tldh.transcription.RecognitionResult
 import dev.bitsbots.tldh.transcription.RecognizerExitException
 import dev.bitsbots.tldh.transcription.RecognizerOutputException
 import dev.bitsbots.tldh.transcription.Recognizers
 import dev.bitsbots.tldh.transcription.RunDiagnostics
+import dev.bitsbots.tldh.transcription.SelfTest
 import dev.bitsbots.tldh.transcription.SpeechGaps
+import dev.bitsbots.tldh.transcription.SpeechRecognizer
+import dev.bitsbots.tldh.transcription.TestOutcome
+import dev.bitsbots.tldh.transcription.TestResult
+import dev.bitsbots.tldh.transcription.TestResults
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.TranscriptionStatus
 import dev.bitsbots.tldh.transcription.WhisperDecoding
@@ -52,6 +66,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -66,6 +81,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -99,12 +116,18 @@ class TldhEngine private constructor(private val context: Context) {
     private val jobStore = JobStore(File(context.noBackupFilesDir, JOBS_DIR))
     private val modelStore = RecognitionModelStore(context)
     private val deviceProfile = DeviceProfiler.read(context)
+    private val phone = Phone(context)
+    private val tier = DeviceTier.of(phone.hardware)
     private val recognizers = Recognizers.locate(context, deviceProfile.cpu)
-    private val offeredModels = RecognitionModels.all.filter { it.engine in recognizers }
+    private val suitable = RecognitionModels.all.filter { it.engine in recognizers }.partition { RunCheck.suits(it.needs, tier) }
+    private val offeredModels = suitable.first
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val testResults = TestResults(prefs)
+    private val selfTest = SelfTest(File(context.cacheDir, TEST_DIR), { context.assets.open(TEST_SENTENCE) })
 
-    /** Threads for this phone's fast cores; the user can pick fewer for testing. */
-    val autoThreads: Int = WhisperDecoding.threadsFor(deviceProfile.coreMaxFreqKhz)
+    /** Held while a recognizer runs, for a voice note or a test: there is never a second one. */
+    private val recognizing = Mutex()
+
     private val _threadChoice = MutableStateFlow(prefs.getInt(KEY_THREADS, WhisperDecoding.AUTO))
     val threadChoice: StateFlow<Int> = _threadChoice.asStateFlow()
 
@@ -119,7 +142,9 @@ class TldhEngine private constructor(private val context: Context) {
             active = modelStore.active(offeredModels),
             download = null,
             error = null,
-            unfinished = modelStore.unfinished(offeredModels)
+            unfinished = modelStore.unfinished(offeredModels),
+            tests = testResults.read(offeredModels),
+            unsuitable = suitable.second
         )
     )
     val models: StateFlow<ModelUiState> = _models.asStateFlow()
@@ -146,7 +171,12 @@ class TldhEngine private constructor(private val context: Context) {
 
     /** Everything that works on the open voice note: preparing, transcribing, reopening its result. */
     private var processingJob: Job? = null
+
+    /** Loading a model and testing it. */
     private var downloadJob: Job? = null
+
+    /** The test that runs or waits for its turn. A voice note does not wait for it. */
+    private var testJob: Job? = null
     private var runCounter = 0
 
     /** The open voice note (running, finished, or waiting for the user). Used on the main thread only. */
@@ -285,7 +315,13 @@ class TldhEngine private constructor(private val context: Context) {
     }
 
     /** Transcribes the working copy of a job counted by [countAttempt]. Used for new and restored jobs. */
-    private suspend fun runTranscription(start: JobRecord, model: RecognitionModel, token: Int, prepareMs: Long?): TldhUiState.Result {
+    private suspend fun runTranscription(
+        start: JobRecord,
+        model: RecognitionModel,
+        token: Int,
+        prepareMs: Long?,
+        insisted: Boolean = false
+    ): TldhUiState.Result {
         val recognizer = recognizers.getValue(model.engine)
         val pcm = jobStore.pcmFileOf(start.id)
         val levels = withContext(Dispatchers.IO) {
@@ -296,11 +332,114 @@ class TldhEngine private constructor(private val context: Context) {
             it.copy(stage = ProcessingStage.Transcribe, prepareMs = prepareMs, levels = levels, progress = 0, windowMs = model.engine.windowMs)
         }
 
-        val threadChoice = _threadChoice.value
-        val threads = WhisperDecoding.resolveThreads(threadChoice, autoThreads)
+        testJob?.cancel()
+        val (ready, threads, run, performance) = recognizing.withLock {
+            val (ready, state) = phoneReady(start, model, token, insisted)
+            val threads = threadsFor(model.engine, state)
+            val (run, performance) = recognize(ready, model, recognizer, pcm, token, threads.count)
+            noteSpeed(model, pcm, run, state)
+            Recognized(ready, threads, run, performance)
+        }
+        updateProcessing(token) { it.copy(stage = ProcessingStage.Summarize, progress = 100) }
+        val summarizeStarted = SystemClock.elapsedRealtime()
+        val gaps = withContext(Dispatchers.IO) {
+            runCatching { SpeechGaps.find(pcm, start.sampleRate, run) }
+                .onFailure { Log.w(TAG, "Missing speech not checked", it) }
+                .getOrDefault(emptyList())
+        }
+
+        val modelName = "${model.displayName} (${model.qualityLabel}) · ${recognizer.details} · ${threads.count} Threads (${threads.reason})"
+        val resultSubtitle = listOfNotNull(ready.subtitle, UiText.transcribedIn(run.elapsedMs)).joinToString(" · ")
+        val record = ready.copy(
+            status = JobStatus.DONE,
+            subtitle = resultSubtitle,
+            transcript = run.transcript.takeIf { it.isNotBlank() },
+            words = run.words,
+            gaps = gaps,
+            performance = performance,
+            modelName = modelName,
+            elapsedMs = run.elapsedMs,
+            // About to be shown for the first time; reset in onResultShown.
+            resultOpens = 1
+        )
+        activeRecord = record
+        storeIfPossible(record)
+
+        val result = withContext(Dispatchers.Default) { resultOf(record, pcm) }
+        // Let the waveform finish contracting into the mark when someone is watching.
+        val remaining = FINISH_ANIMATION_MS - (SystemClock.elapsedRealtime() - summarizeStarted)
+        if (uiVisible && remaining > 0) delay(remaining)
+        return result
+    }
+
+    private data class Recognized(val job: JobRecord, val threads: Threads, val run: RecognitionResult, val performance: List<String>)
+
+    private class Threads(val count: Int, val reason: String)
+
+    /** What [engine] gets on this phone without a choice of the user; the user can pick fewer for testing. */
+    fun autoThreads(engine: RecognitionEngine): Int =
+        RunCheck.threads(WhisperDecoding.threadsFor(deviceProfile.coreMaxFreqKhz), phone.hardware.cores, engine.maxThreads)
+
+    private fun threadsFor(engine: RecognitionEngine, state: PhoneState): Threads {
+        val auto = autoThreads(engine)
+        val choice = _threadChoice.value
+        val resolved = WhisperDecoding.resolveThreads(choice, auto)
+        val count = RunCheck.threadsWhen(state.thermalStatus, resolved)
+        return Threads(
+            count,
+            when {
+                count < resolved -> "weniger, weil das Handy warm war"
+                choice == WhisperDecoding.AUTO || resolved != choice -> "automatisch"
+                else -> "manuell"
+            }
+        )
+    }
+
+    /**
+     * Looks at the phone right before the run. If it is too hot, this waits until it has cooled down. If it is
+     * short of something else, it throws [PhoneNotReadyException]. Waiting is no attempt: an attempt that is
+     * counted stands for a crash until the run has ended.
+     */
+    private suspend fun phoneReady(counted: JobRecord, model: RecognitionModel, token: Int, insisted: Boolean): Pair<JobRecord, PhoneState> {
+        var record = counted
+        while (true) {
+            val state = withContext(Dispatchers.IO) { phone.state() }
+            when (val verdict = RunCheck.decide(model.needs, state, insisted)) {
+                RunVerdict.START -> return record to state
+                RunVerdict.WAIT_UNTIL_COOLER -> {
+                    updateProcessing(token) { it.copy(cooling = true) }
+                    // Screen and service have been up for a moment: waiting does not crash the app.
+                    delay(WAITING_SETTLED_MS)
+                    record = uncountAttempt(record)
+                    phone.awaitNotHot()
+                    record = countAttempt(record, model)
+                    updateProcessing(token) { it.copy(cooling = false) }
+                }
+                else -> throw PhoneNotReadyException(model, verdict)
+            }
+        }
+    }
+
+    private suspend fun uncountAttempt(record: JobRecord): JobRecord {
+        val uncounted = record.copy(attempts = (record.attempts - 1).coerceAtLeast(0))
+        activeRecord = uncounted
+        storeIfPossible(uncounted)
+        return uncounted
+    }
+
+    /**
+     * Runs the recognizer and measures display and app state, cores and clock meanwhile, so a slow run can be
+     * explained from the technical details instead of guessed at.
+     */
+    private suspend fun recognize(
+        job: JobRecord,
+        model: RecognitionModel,
+        recognizer: SpeechRecognizer,
+        pcm: File,
+        token: Int,
+        threads: Int
+    ): Pair<RecognitionResult, List<String>> {
         val transcribeStarted = SystemClock.elapsedRealtime()
-        // Measures display/app state, cores and clock while the recognizer runs, so a slow run can be
-        // explained from the technical details instead of guessed at.
         val probe = withContext(Dispatchers.IO) { PerformanceProbe(context) { uiVisible }.also { it.sample(0) } }
         val lastProgress = AtomicInteger(0)
         val run = coroutineScope {
@@ -314,9 +453,9 @@ class TldhEngine private constructor(private val context: Context) {
                 recognizer.recognize(
                     RecognitionRequest(
                         pcmFile = pcm,
-                        sampleRate = start.sampleRate,
+                        sampleRate = job.sampleRate,
                         modelFiles = modelStore.filesOf(model),
-                        workDir = jobStore.dirOf(start.id),
+                        workDir = jobStore.dirOf(job.id),
                         threads = threads
                     ),
                     RecognitionListener(
@@ -347,46 +486,34 @@ class TldhEngine private constructor(private val context: Context) {
         if (run.transcript.isBlank()) checkFiles(model)
         val performance = withContext(Dispatchers.IO) {
             probe.sample(100)
-            val pcmDurationMs = pcm.length() / 2 * 1000 / start.sampleRate
             val samples = probe.samples()
             RunDiagnostics.describe(
-                RunDiagnostics.summarize(samples, pcmDurationMs),
+                RunDiagnostics.summarize(samples, audioMs(pcm, job.sampleRate)),
                 probe.clusters,
                 RunDiagnostics.gapMs(samples),
                 model.engine.label
             )
         }
-        updateProcessing(token) { it.copy(stage = ProcessingStage.Summarize, progress = 100) }
-        val summarizeStarted = SystemClock.elapsedRealtime()
-        val gaps = withContext(Dispatchers.IO) {
-            runCatching { SpeechGaps.find(pcm, start.sampleRate, run) }
-                .onFailure { Log.w(TAG, "Missing speech not checked", it) }
-                .getOrDefault(emptyList())
+        return run to performance
+    }
+
+    private fun audioMs(pcm: File, sampleRate: Int): Long = pcm.length() / 2 * 1000 / sampleRate
+
+    /** A real voice note says more about the speed than the test sentence, unless the phone was held back. */
+    private fun noteSpeed(model: RecognitionModel, pcm: File, run: RecognitionResult, state: PhoneState) {
+        if (run.transcript.isBlank()) return
+        val audioMs = audioMs(pcm, PCM_SAMPLE_RATE)
+        if (audioMs >= DeviceLimits.MEASURE_FROM_AUDIO_MS && state.thermalStatus < DeviceLimits.WARM) {
+            keepTestResult(model, TestResult(TestOutcome.PASSED, run.elapsedMs * 60_000 / audioMs))
+        } else if (_models.value.tests[model]?.outcome == TestOutcome.CRASHED) {
+            // Perhaps the app was just closed during the test. Now it has run to the end.
+            keepTestResult(model, TestResult(TestOutcome.PASSED))
         }
+    }
 
-        val modelName = "${model.displayName} (${model.qualityLabel}) · ${recognizer.details} · $threads Threads " +
-            (if (threadChoice == WhisperDecoding.AUTO || threads != threadChoice) "(automatisch)" else "(manuell)")
-        val resultSubtitle = listOfNotNull(start.subtitle, UiText.transcribedIn(run.elapsedMs)).joinToString(" · ")
-        val record = start.copy(
-            status = JobStatus.DONE,
-            subtitle = resultSubtitle,
-            transcript = run.transcript.takeIf { it.isNotBlank() },
-            words = run.words,
-            gaps = gaps,
-            performance = performance,
-            modelName = modelName,
-            elapsedMs = run.elapsedMs,
-            // About to be shown for the first time; reset in onResultShown.
-            resultOpens = 1
-        )
-        activeRecord = record
-        storeIfPossible(record)
-
-        val result = withContext(Dispatchers.Default) { resultOf(record, pcm) }
-        // Let the waveform finish contracting into the mark when someone is watching.
-        val remaining = FINISH_ANIMATION_MS - (SystemClock.elapsedRealtime() - summarizeStarted)
-        if (uiVisible && remaining > 0) delay(remaining)
-        return result
+    private fun keepTestResult(model: RecognitionModel, result: TestResult) {
+        testResults.put(model, result)
+        _models.update { it.copy(tests = it.tests + (model to result)) }
     }
 
     /** If files of [model] are damaged, they are deleted and the run has failed: the user can load them again. */
@@ -460,8 +587,12 @@ class TldhEngine private constructor(private val context: Context) {
      * Ends the job only if the file itself is unusable (rejected or not decodable). Everything else
      * can work on another attempt: the job stays and the user decides.
      */
-    private fun afterFailure(error: Throwable): TldhUiState {
+    private suspend fun afterFailure(error: Throwable): TldhUiState {
         Log.w(TAG, "Voice note failed: ${error.javaClass.simpleName}")
+        if (error is PhoneNotReadyException) {
+            val record = activeRecord?.let { uncountAttempt(it) }
+            return interrupted(record, RunFailures.describe(error)).copy(mayInsist = RunCheck.mayInsist(error.model.needs, error.verdict))
+        }
         val record = activeRecord
         return when {
             record?.status == JobStatus.DONE -> interrupted(record, RunFailures.RESULT_NOT_SHOWN)
@@ -494,7 +625,7 @@ class TldhEngine private constructor(private val context: Context) {
      * Transcribes a stored job again, from its working copy and with the model it was started with. If
      * that is gone, the user chooses in the setup.
      */
-    private suspend fun resumeJob(record: JobRecord) {
+    private suspend fun resumeJob(record: JobRecord, insisted: Boolean = false) {
         if (recognizers.isEmpty()) {
             _flow.value = notPossibleHere()
             return
@@ -517,7 +648,7 @@ class TldhEngine private constructor(private val context: Context) {
             return
         }
         val token = showProcessing(record.title, record.subtitle)
-        runAndShow(token) { runTranscription(counted, model, token, prepareMs = null) }
+        runAndShow(token) { runTranscription(counted, model, token, prepareMs = null, insisted) }
     }
 
     /** Ends the current voice note: stops work, deletes audio and transcript, back to start. */
@@ -603,6 +734,7 @@ class TldhEngine private constructor(private val context: Context) {
     }
 
     private suspend fun readOpenJob(): Recovery? = withContext(Dispatchers.IO) {
+        CliProcess.endLeftovers(recognizers.values.map { it.executable })
         jobStore.wipeLegacySessions(listOf(context.cacheDir, context.filesDir))
         jobStore.recover(System.currentTimeMillis())
     }
@@ -650,6 +782,14 @@ class TldhEngine private constructor(private val context: Context) {
             record.status == JobStatus.DONE -> processingJob = scope.launch { openStoredResult(record) }
             else -> processingJob = scope.launch { resumeJob(record) }
         }
+    }
+
+    /** "Trotzdem versuchen": the user knows that the phone is short of something. */
+    fun tryAnyway() {
+        val state = _flow.value
+        val record = activeRecord
+        if (state !is TldhUiState.Interrupted || !state.mayInsist || record == null || processingJob?.isActive == true) return
+        processingJob = scope.launch { resumeJob(record, insisted = true) }
     }
 
     /** "Andere Erkennung wählen": the voice note stays as it is until one is picked. */
@@ -719,6 +859,7 @@ class TldhEngine private constructor(private val context: Context) {
     }
 
     fun activateModel(spec: RecognitionModel) {
+        if (_models.value.testing != null) return
         modelStore.setActive(spec)
         _models.update { it.copy(active = spec, error = null) }
     }
@@ -729,9 +870,13 @@ class TldhEngine private constructor(private val context: Context) {
     }
 
     fun deleteModels(models: List<RecognitionModel>) {
-        if (_models.value.download != null) return
+        if (_models.value.busy) return
         scope.launch(Dispatchers.IO) {
-            models.forEach { modelStore.delete(it) }
+            models.forEach {
+                modelStore.delete(it)
+                testResults.remove(it)
+            }
+            _models.update { it.copy(tests = it.tests - models.toSet()) }
             rereadModels()
         }
     }
@@ -744,8 +889,10 @@ class TldhEngine private constructor(private val context: Context) {
         _models.update { it.copy(installed = installed, active = active, unfinished = unfinished) }
     }
 
+    /** Loads [spec], tests it on this phone and then uses it, also for the voice note that waits for it. */
     fun downloadModel(spec: RecognitionModel) {
-        if (_models.value.download != null) return
+        if (_models.value.busy) return
+        val before = _models.value.active
         _models.update { it.copy(download = ModelDownload(spec, 0f), error = null) }
         startWorkService()
         downloadJob = scope.launch {
@@ -757,8 +904,10 @@ class TldhEngine private constructor(private val context: Context) {
                 }
                 modelStore.setActive(spec)
                 withContext(Dispatchers.IO) { rereadModels() }
-                _models.update { it.copy(download = null) }
-                continueAfterSetup()
+                // Both at once, so the background service does not see a gap.
+                _models.update { it.copy(download = null, testing = spec) }
+                val result = testModel(spec)
+                if (result == null || result.passed) continueAfterSetup() else afterFailedTest(spec, result, before)
             } catch (cancelled: CancellationException) {
                 _models.update { it.copy(download = null) }
                 // Cancelled in the last moment, the model can already be complete.
@@ -769,6 +918,97 @@ class TldhEngine private constructor(private val context: Context) {
                 withContext(Dispatchers.IO) { rereadModels() }
                 _models.update { it.copy(download = null, error = RunFailures.describeDownload(error)) }
             }
+        }
+    }
+
+    /** Why something does not run on this phone, or not at the moment. One sentence each, empty if all is well. */
+    fun phoneNotes(): List<String> {
+        val state = phone.state()
+        val models = _models.value
+        val verdicts = models.installed.associateWith { RunCheck.decide(it.needs, state) }
+        fun names(list: List<RecognitionModel>) = list.joinToString(" und ") { "„${it.qualityLabel}“" }
+        return listOfNotNull(
+            models.unsuitable.takeIf { it.isNotEmpty() }?.let { "${names(it)} gibt es nur für Handys mit mindestens 6 GB Arbeitsspeicher." },
+            when {
+                state.thermalStatus >= DeviceLimits.HOT -> "Dein Handy ist gerade zu warm. Neue Sprachnachrichten warten, bis es abgekühlt ist."
+                state.thermalStatus >= DeviceLimits.WARM -> "Dein Handy ist gerade warm. tl;dh arbeitet deshalb etwas langsamer."
+                else -> null
+            },
+            verdicts.filterValues { it == RunVerdict.TOO_LITTLE_MEMORY }.keys.toList().takeIf { it.isNotEmpty() }
+                ?.let { "Für ${names(it)} ist gerade zu wenig Arbeitsspeicher frei." }
+        )
+    }
+
+    /** What the settings say about this phone. */
+    val phoneTier: DeviceTier get() = tier
+    val phoneRamGb: Int get() = phone.hardware.soldWithGb
+
+    /** "Messen" in the settings: takes the time of the recognition in use. */
+    fun measureSpeed() {
+        val spec = _models.value.active ?: return
+        if (_models.value.busy || _flow.value is TldhUiState.Processing) return
+        _models.update { it.copy(testing = spec, error = null) }
+        startWorkService()
+        downloadJob = scope.launch { testModel(spec) }
+    }
+
+    /** A voice note is stored and starts as soon as a recognition is chosen. */
+    private val waitsForRecognition: Boolean
+        get() = activeRecord != null && (_flow.value == TldhUiState.NeedsModel || _flow.value is TldhUiState.ChooseRecognition)
+
+    /**
+     * Tests [spec] and keeps the result. Null if there is none: the phone is short of something, a voice note
+     * came in between, or one waits and the test would take too long. Then the voice note shows how it does.
+     */
+    private suspend fun testModel(spec: RecognitionModel): TestResult? {
+        val earlier = _models.value.tests[spec]
+        val job = scope.async {
+            recognizing.withLock {
+                val state = withContext(Dispatchers.IO) { phone.state() }
+                if (RunCheck.decide(spec.needs, state) != RunVerdict.START) return@withLock null
+                val hurry = waitsForRecognition
+                val limit = if (hurry) DeviceLimits.TEST_MAX_MS_WITH_VOICE_NOTE else DeviceLimits.TEST_MAX_MS
+                withContext(Dispatchers.IO) { testResults.started(spec) }
+                var result: TestResult? = null
+                try {
+                    result = selfTest.run(spec.engine, recognizers.getValue(spec.engine), modelStore.filesOf(spec), threadsFor(spec.engine, state).count, limit)
+                        .takeUnless { it.outcome == TestOutcome.TOO_SLOW && hurry }
+                } finally {
+                    // Also when it was cancelled: only the end of the app leaves the note that it has started.
+                    if (result == null && earlier != null) testResults.put(spec, earlier)
+                    if (result == null && earlier == null) testResults.remove(spec)
+                }
+                result
+            }
+        }
+        testJob = job
+        val result = try {
+            job.await()
+        } catch (cancelled: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } finally {
+            job.cancel()
+            _models.update { it.copy(testing = null) }
+        }
+        result?.let { keepTestResult(spec, it) }
+        return result
+    }
+
+    /** What was in use before stays in use. A waiting voice note stays too, and the user decides. */
+    private suspend fun afterFailedTest(spec: RecognitionModel, result: TestResult, before: RecognitionModel?) {
+        if (before != null && before != spec) {
+            modelStore.setActive(before)
+            withContext(Dispatchers.IO) { rereadModels() }
+        }
+        val record = activeRecord
+        if (record != null && waitsForRecognition) {
+            val failed = record.copy(modelId = spec.id, attempts = 0)
+            activeRecord = failed
+            _flow.value = interrupted(failed, RunFailures.testFailed(spec, result.outcome))
+            if (!uiVisible) WorkNotifications.notifyFinished(context, _flow.value)
+        } else {
+            _models.update { it.copy(error = RunFailures.testVerdict(spec, result.outcome)) }
         }
     }
 
@@ -802,6 +1042,7 @@ class TldhEngine private constructor(private val context: Context) {
     private fun workStatus(flow: TldhUiState, models: ModelUiState, update: UpdateUiState): WorkStatus? {
         if (flow is TldhUiState.Processing) {
             val info = flow.info
+            if (info.cooling) return WorkStatus("Dein Handy ist zu warm", "Startet von selbst, wenn es abgekühlt ist", null, true)
             return when (info.stage) {
                 ProcessingStage.Prepare -> WorkStatus("Wird vorbereitet", "Sprachnachricht", null, true)
                 ProcessingStage.Transcribe -> WorkStatus(
@@ -817,6 +1058,7 @@ class TldhEngine private constructor(private val context: Context) {
             val percent = (download.progress * 100).toInt()
             return WorkStatus("$percent % geladen", "Erkennungsmodell, ${download.spec.downloadLabel}", percent, false)
         }
+        models.testing?.let { return WorkStatus("Kurzer Test", "Erkennung „${it.qualityLabel}“", null, false) }
         if (update is UpdateUiState.Downloading) {
             val percent = (update.progress * 100).toInt()
             return WorkStatus("$percent % geladen", "Update auf ${update.update.version}", percent, false)
@@ -836,6 +1078,10 @@ class TldhEngine private constructor(private val context: Context) {
         private const val PREFS = "tldh_settings"
         private const val KEY_THREADS = "whisper_threads"
         private const val JOBS_DIR = "jobs"
+        private const val TEST_DIR = "self-test"
+        private const val TEST_SENTENCE = "sentence-de.ulaw"
+        private const val PCM_SAMPLE_RATE = 16_000
+        private const val WAITING_SETTLED_MS = 1_000L
 
         @Volatile
         private var instance: TldhEngine? = null

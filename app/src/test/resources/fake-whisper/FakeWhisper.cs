@@ -31,7 +31,9 @@ class FakeWhisper {
   static int TinyAsr(string dir, string mode, string pcm) {
     File.AppendAllText(Path.Combine(dir, "runs.txt"), "tinyasr " + pcm + "\n");
     Stream stdout = Console.OpenStandardOutput();
-    foreach (string line in File.ReadAllLines(Path.Combine(dir, "tinyasr-output.txt"))) {
+    // The app's own test sentence is understood, unless a test says otherwise.
+    string lines = pcm.Contains("self-test") ? "tinyasr-self-test.txt" : "tinyasr-output.txt";
+    foreach (string line in File.ReadAllLines(Path.Combine(dir, lines))) {
       byte[] bytes = new System.Text.UTF8Encoding(false).GetBytes(line + "\n");
       stdout.Write(bytes, 0, bytes.Length); stdout.Flush();
       if (mode == "hold") WaitForRelease(dir);

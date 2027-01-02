@@ -11,7 +11,10 @@
 - `transcription/SpeechGapsTest` and `engine/MissingSpeechTest`: speech without words at the start, in the middle and at the end, silence, wind, music and laughter, storing and restoring. All sounds are made up in `TestSounds`.
 - `audio/SnippetPlayerTest` compares what is played with the part of the recording that was asked for.
 - `engine/OtherRecognitionTest`: another recognition for a voice note that keeps failing, damaged and half-loaded models, a `state.json` that cannot be read for a while.
-- `scripts/test-tinyasr.sh <work-dir> <model-dir>` needs only rustup and Python and runs in CI: TinyASR's own tests with the patch, those of `native/tinyasr-cli`, and a real run of the program (built for the computer, not for Android) with the model from `RecognitionModels.kt` on `.github/smoke/sentence-de.ulaw`. It must understand every word.
+- `device/RunCheckTest`: the rules on made-up phones with 3, 4, 6, 8 and 16 GB and with 4, 6 and 8 cores, short of memory, hot, cooling down, in power saving mode.
+- `transcription/SelfTestTest` and `engine/PhoneCheckTest`: the self-test passed, wrong, crashed and too slow, also with a voice note waiting; the real engine on a phone that is short of memory or hot; never two recognizers at once.
+- `androidTest/.../ChildPriorityTest` runs on a device or emulator (workflow "Emulator share smoke test"): a recognizer's process takes over the lower priority and stays in the app's CPU group.
+- `scripts/test-tinyasr.sh <work-dir> <model-dir>` needs only rustup and Python and runs in CI: TinyASR's own tests with the patch, those of `native/tinyasr-cli`, and a real run of the program (built for the computer, not for Android) with the model from `RecognitionModels.kt` on `app/src/main/assets/sentence-de.ulaw`. It must understand every word.
 - `transcription/RecognitionModelStoreTest` downloads from an HTTP server inside the test: wrong checksums before and after unpacking, interruption, a file that changed later, no space, and which model is used after an update. Cancelling is tested while the server stops sending, does not answer and cannot be reached; nothing helps the hanging transfer along, and it must end within 2 seconds.
 - The fake whisper-cli and tinyasr-cli are one shell script, and on Windows a small program built from `FakeWhisper.cs` with the C# compiler that comes with Windows.
 - `scripts/check-tinyasr-in-apk.py <apk>` checks the real `libtinyasr_cli.so` in an APK (arm64-v8a only, 16 KB pages); CI runs it on the debug APK and, before publishing, on the release APK.
@@ -62,6 +65,15 @@ Use `.github/smoke/e2e-audio.ogg` (a synthetic voice, 2:38 min) with "Schnell".
 4. "Alles kopieren" and "Als Notiz kopieren" name the places.
 5. Crash the app on the result, reopen: the places are still there.
 6. Share a normal voice note with pauses and, if possible, one with music or wind: pauses are not reported.
+
+## Manual test: what the phone can take on
+
+1. New installation: load "Schnell" while a note waits. "Kurzer Test auf deinem Handy" shows for a few seconds, then the note is processed.
+2. Settings → "Dein Handy": the tier and the memory fit the phone. "Tempo mit …" names a time; compare it with a note of several minutes ("in 8 s transkribiert"). Tap "Messen".
+3. Load "Genau", share a note: with little free memory (many apps open) "Gerade ist wenig Arbeitsspeicher frei" comes instead of a slow phone. "Trotzdem versuchen" starts it.
+4. Heat can be simulated: `adb shell cmd thermalservice override-status 3`, share a note: "Dein Handy ist zu warm", also in the notification. `override-status 2`: it starts by itself, "Technische Details" says "weniger, weil das Handy warm war". `cmd thermalservice reset` at the end.
+5. "Technische Details" of a note: the recognizer is in the same CPU group as the app and has "nice 5". While a long note runs, scroll in another app: no stutter.
+6. Power saving mode on, share a note: "Schnell" runs as always.
 
 ## Updater smoke tests
 

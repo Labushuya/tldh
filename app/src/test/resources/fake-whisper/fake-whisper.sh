@@ -14,10 +14,13 @@ wait_for_release() {
 if [ -n "$pcm" ]; then
   # tinyasr-cli: prints the lines the test has prepared; "hold" waits after the first one.
   echo "tinyasr $pcm" >> "$dir/runs.txt"
+  # The app's own test sentence is understood, unless a test says otherwise.
+  lines="$dir/tinyasr-output.txt"
+  case "$pcm" in *self-test*) lines="$dir/tinyasr-self-test.txt" ;; esac
   while IFS= read -r line || [ -n "$line" ]; do
     printf '%s\n' "$line"
     [ "$mode" = "hold" ] && wait_for_release
-  done < "$dir/tinyasr-output.txt"
+  done < "$lines"
   [ "$mode" = "killed" ] && exit 137
   echo "ended" > "$dir/tinyasr-ended"
   exit 0

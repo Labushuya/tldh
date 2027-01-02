@@ -1,4 +1,5 @@
 //! Transcribes a raw 16 kHz mono PCM16 file with TinyASR and prints one JSON object per line:
+//! {"type":"ready"} once the models are loaded,
 //! {"type":"words","position":s,"words":[{"text","start","end","p"}]} per decoded piece (times in seconds),
 //! {"type":"found","words":[...]} per place where a second try found words the first one had left out,
 //! {"type":"speech","sections":[[start,end],...]} with what Silero VAD takes for speech,
@@ -198,6 +199,7 @@ fn main() {
     models.set_threads(a.threads);
     let mut t = tinyasr::Transcription::new(&models, &a.lang, tinyasr::DEFAULT_BEAM).unwrap_or_else(|e| fail(&e));
     let mut speech = Speech::load(&a.vad);
+    print_line("{\"type\":\"ready\"}");
     let mut times = Vec::new();
     let mut bytes = Vec::new();
     let mut reported = 0.0;

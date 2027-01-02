@@ -27,7 +27,9 @@ data class PerfSample(
     /** The same for tl;dh itself; a child process keeps the group it was started in. */
     val appCpuset: String? = null,
     /** Current clock per cluster, same order as the clusters. */
-    val clusterKhz: List<Long?> = emptyList()
+    val clusterKhz: List<Long?> = emptyList(),
+    /** How far the recognizer steps behind the app, see DeviceLimits.RECOGNIZER_NICE. */
+    val nice: Int? = null
 )
 
 data class PhaseStats(
@@ -39,7 +41,8 @@ data class PhaseStats(
     val cpuset: String?,
     val appCpuset: String? = null,
     /** Median clock per cluster while in this phase. */
-    val clusterKhz: List<Long?>
+    val clusterKhz: List<Long?>,
+    val nice: Int? = null
 ) {
     /** Seconds of audio per second of work; 3.0 means a 3 min note takes 1 min. */
     val speed: Double? get() = if (wallMs > 0 && audioMs > 0) audioMs.toDouble() / wallMs else null
@@ -96,7 +99,8 @@ object RunDiagnostics {
                 allowedCpus = mostCommon(inPhase.mapNotNull { it.allowedCpus }),
                 cpuset = mostCommon(inPhase.mapNotNull { it.cpuset }),
                 appCpuset = mostCommon(inPhase.mapNotNull { it.appCpuset }),
-                clusterKhz = medianPerCluster(inPhase)
+                clusterKhz = medianPerCluster(inPhase),
+                nice = inPhase.mapNotNull { it.nice }.maxOrNull()
             )
         }
     }
@@ -119,6 +123,7 @@ object RunDiagnostics {
             val group = listOfNotNull(
                 s.allowedCpus?.let { "erlaubt $it" },
                 s.cpuset?.trim('/')?.takeIf { it.isNotBlank() }?.let { "$recognizer $it" },
+                s.nice?.let { "nice $it" },
                 s.appCpuset?.trim('/')?.takeIf { it.isNotBlank() }?.let { "App $it" }
             )
             if (group.isNotEmpty()) add(group.joinToString(", "))
@@ -180,8 +185,8 @@ object RunDiagnostics {
         values.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
 }
 
-/** The two fields of /proc/<pid>/task/<tid>/stat the probe needs. */
-internal data class ProcStat(val state: Char, val cpu: Int) {
+/** The fields of /proc/<pid>/task/<tid>/stat the probe needs. */
+internal data class ProcStat(val state: Char, val cpu: Int, val nice: Int? = null) {
     companion object {
         /** The thread name in parentheses may contain spaces; fields after it start at "state". */
         fun parse(line: String): ProcStat? {
@@ -189,7 +194,8 @@ internal data class ProcStat(val state: Char, val cpu: Int) {
             val state = fields.getOrNull(0)?.firstOrNull() ?: return null
             // Field 39 of stat (processor) is index 36 after the name.
             val cpu = fields.getOrNull(36)?.toIntOrNull() ?: return null
-            return ProcStat(state, cpu)
+            // Field 19 (nice) is index 16.
+            return ProcStat(state, cpu, fields.getOrNull(16)?.toIntOrNull())
         }
     }
 }

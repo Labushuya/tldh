@@ -3,6 +3,7 @@ package dev.bitsbots.tldh.transcription
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.sun.net.httpserver.HttpServer
+import dev.bitsbots.tldh.device.PhoneNeeds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +85,7 @@ class RecognitionModelStoreTest {
         override val qualityLabel = "Test"
         override val description = ""
         override val directory = "test-models"
+        override val needs = PhoneNeeds(memory = 0)
     }
 
     private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

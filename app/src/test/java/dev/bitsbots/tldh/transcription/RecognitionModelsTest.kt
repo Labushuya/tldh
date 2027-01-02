@@ -69,6 +69,11 @@ class RecognitionModelsTest {
         fun without(state: ModelUiState) = state.copy(offered = state.offered - TinyAsrGerman)
         assertSame(small, without(state(TinyAsrGerman, TinyAsrGerman, small)).suggestion)
         assertSame(base, without(state(TinyAsrGerman, TinyAsrGerman)).suggestion)
+        // What did not pass its test here comes last.
+        val failed = TestResult(TestOutcome.WRONG)
+        assertSame(small, state(base, base, small).copy(tests = mapOf(base to failed)).suggestion)
+        assertSame(TinyAsrGerman, state(base, base).copy(tests = mapOf(base to failed)).suggestion)
+        assertSame(base, state(base, base).copy(offered = listOf(base), tests = mapOf(base to failed)).suggestion)
     }
 
     @Test

@@ -6,6 +6,7 @@ import dev.bitsbots.tldh.summarization.AudioSummary
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.RecognitionEngine
 import dev.bitsbots.tldh.transcription.RecognitionModel
+import dev.bitsbots.tldh.transcription.TestResult
 import dev.bitsbots.tldh.transcription.TinyAsrGerman
 import dev.bitsbots.tldh.transcription.storageBytes
 
@@ -27,7 +28,9 @@ data class ProcessingInfo(
     val liveText: String = "",
     val durationMs: Long? = null,
     /** How much audio the recognizer works on at once. */
-    val windowMs: Int = 30_000
+    val windowMs: Int = 30_000,
+    /** Too hot to start: the run waits and then starts by itself. */
+    val cooling: Boolean = false
 )
 
 sealed interface TldhUiState {
@@ -53,7 +56,9 @@ sealed interface TldhUiState {
         /** The recognition it was tried with. Null if another one would not help, e.g. because there is a result already. */
         val triedWith: RecognitionModel? = null,
         /** The files of [triedWith] were damaged and are deleted: they have to be loaded again. */
-        val damaged: Boolean = false
+        val damaged: Boolean = false,
+        /** The phone is short of something, but the user may start it anyway. */
+        val mayInsist: Boolean = false
     ) : TldhUiState
 
     /** The user picks the recognition for the voice note that [interrupted] stopped. Closing leads back there. */
@@ -75,17 +80,30 @@ data class ModelUiState(
     val download: ModelDownload?,
     val error: String?,
     /** Not complete, but on the phone: a download that ended too early, with the bytes it takes up. */
-    val unfinished: Map<RecognitionModel, Long> = emptyMap()
+    val unfinished: Map<RecognitionModel, Long> = emptyMap(),
+    /** Just loaded, now transcribing the test sentence. */
+    val testing: RecognitionModel? = null,
+    val tests: Map<RecognitionModel, TestResult> = emptyMap(),
+    /** Can never run on this phone. */
+    val unsuitable: List<RecognitionModel> = emptyList()
 ) {
+    /** Nothing about the models can be changed right now. */
+    val busy: Boolean get() = download != null || testing != null
+
+    /** On the phone, but it did not pass its test here. */
+    val failed: List<RecognitionModel> get() = installed.filter { tests[it]?.passed == false }
+
     val runtimeAvailable: Boolean get() = offered.isNotEmpty()
     val storageBytes: Long get() = installed.sumOf { it.storageBytes } + unfinished.values.sum()
 
-    /** What a setup selects first: nothing has to be loaded if something is there, else the recommendation. */
+    /**
+     * What a setup selects first: nothing has to be loaded if something is there, else the recommendation. What
+     * failed its test on this phone only comes last.
+     */
     val suggestion: RecognitionModel?
-        get() = active?.takeIf { it in offered }
-            ?: installed.firstOrNull { it in offered }
-            ?: recommended.takeIf { it in offered }
-            ?: offered.firstOrNull()
+        get() = (listOfNotNull(active) + installed + recommended + offered).filter { it in offered }.let { order ->
+            order.firstOrNull { it !in failed } ?: order.firstOrNull()
+        }
 
     /** Not in use: can be deleted without having to load anything again for the next voice note. */
     val unused: List<RecognitionModel> get() = installed.filter { it != active } + unfinished.keys
@@ -94,5 +112,5 @@ data class ModelUiState(
 
     /** Somebody who set up Whisper in an earlier version and does not have "Schnell" yet. */
     val suggestsQuick: Boolean
-        get() = active?.engine == RecognitionEngine.WHISPER && TinyAsrGerman in offered && TinyAsrGerman !in installed && download == null
+        get() = active?.engine == RecognitionEngine.WHISPER && TinyAsrGerman in offered && TinyAsrGerman !in installed && !busy
 }

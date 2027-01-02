@@ -311,6 +311,7 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 - Do return to the start screen with a confirmation after closing a result; never leave old content on screen.
 - Do label every icon-only button for TalkBack.
 - Do say where text is missing, in the place where it is missing and in copied text.
+- Do say in one plain sentence why something does not start right now (memory, heat) and what the user can do. No technical terms.
 - Do keep a waiting voice note (interrupted, or before the model is set up) until the user taps "Verwerfen". Back leaves the app or asks; it never deletes.
 - Don't use gradients as backgrounds, glows behind cards, or neon outlines.
 - Don't use the accent or glow color for small text.

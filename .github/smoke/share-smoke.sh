@@ -29,6 +29,14 @@ screen_text() {
   echo
 }
 
+tap_text() {
+  local b
+  b=$(adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep -F "text=\"$1\"" | head -1 | grep -o 'bounds="[^"]*"' | grep -o '[0-9]\+' | tr '\n' ' ')
+  # shellcheck disable=SC2086
+  set -- $b
+  if [ $# -eq 4 ]; then adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); echo "tapped"; else echo "not found"; fi
+}
+
 shot() {
   echo "== $1 =="
   adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -2
@@ -41,6 +49,8 @@ adb shell am start -W -a android.intent.action.SEND -t "audio/ogg" \
   --eu android.intent.extra.STREAM "content://$PKG.fileprovider/updates/smoke-audio.ogg" \
   -n "$PKG/dev.bitsbots.tldh.MainActivity"
 sleep 6;  shot "6 s after share"
+# Emulators have little memory. Then tl;dh asks before it starts Whisper; go on like a user who wants it anyway.
+case "$(screen_text)" in *"wenig Arbeitsspeicher"*) echo "memory check: start anyway -> $(tap_text "Trotzdem versuchen")"; sleep 2; shot "started anyway" ;; *) echo "memory check: enough" ;; esac
 FG=$(adb shell dumpsys activity services "$PKG" | grep -E "isForeground=true" | head -1)
 echo "foreground service: ${FG:-NOT IN FOREGROUND}"
 sleep 20; shot "26 s after share"

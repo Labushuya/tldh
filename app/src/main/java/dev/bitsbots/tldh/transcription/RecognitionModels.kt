@@ -1,5 +1,7 @@
 package dev.bitsbots.tldh.transcription
 
+import dev.bitsbots.tldh.device.DeviceLimits
+import dev.bitsbots.tldh.device.PhoneNeeds
 import java.util.Locale
 
 /**
@@ -10,10 +12,13 @@ enum class RecognitionEngine(
     /** As named in the technical details. */
     val label: String,
     /** About how much audio it works on at once; the processing waveform shows it. */
-    val windowMs: Int
+    val windowMs: Int,
+    val maxThreads: Int,
+    /** A window takes the same time whether it is full or not. */
+    val fixedWindow: Boolean
 ) {
-    TINYASR("TinyASR", 20_000),
-    WHISPER("whisper.cpp", 30_000)
+    TINYASR("TinyASR", 20_000, DeviceLimits.TINYASR_MAX_THREADS, fixedWindow = false),
+    WHISPER("whisper.cpp", 30_000, DeviceLimits.WHISPER_MAX_THREADS, fixedWindow = true)
 }
 
 /** One file of a model: downloaded from a pinned revision, checked by size and SHA-256. */
@@ -42,6 +47,7 @@ interface RecognitionModel {
     /** Folder below filesDir. */
     val directory: String
     val files: List<ModelFile>
+    val needs: PhoneNeeds
 }
 
 /** What is transferred; differs from [storageBytes] if files come gzipped. */
@@ -80,6 +86,7 @@ object TinyAsrGerman : RecognitionModel {
     override val description = "Meist in Sekunden fertig, auch bei langen Sprachnachrichten. Kleinster Download."
     override val directory = "tinyasr-models"
     override val files = listOf(recognizer, voiceActivity)
+    override val needs = PhoneNeeds(memory = DeviceLimits.TINYASR_MEMORY, small = true)
 }
 
 /** All models tl;dh knows, in the order the screens list them. */
