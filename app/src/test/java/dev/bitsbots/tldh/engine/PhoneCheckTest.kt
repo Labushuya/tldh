@@ -296,6 +296,22 @@ class PhoneCheckTest : EngineTestBase() {
         assertEquals(3, runs().size)
     }
 
+    @Test
+    fun aNewRecognitionIsTestedOnlyAfterTheVoiceNoteThatRuns() {
+        whisper("hold")
+        share(voiceNote())
+        await("voice note") { runs().size == 1 }
+        loadQuick()
+        await("test waits") { engine.models.value.testing == TinyAsrGerman }
+        settle()
+        assertEquals(1, runs().size)
+        assertEquals(1L, running())
+        releaseWhisper()
+        assertEquals("Hallo Welt", awaitState<TldhUiState.Result>().transcription.transcript)
+        await("tested") { engine.models.value.tests[TinyAsrGerman]?.passed == true }
+        assertEquals(2, runs().size)
+    }
+
     // --- Speed ---
 
     @Test
