@@ -190,7 +190,8 @@ fun RoundIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     tint: Color = TldhColors.Text,
-    iconSize: Dp = 24.dp
+    iconSize: Dp = 24.dp,
+    enabled: Boolean = true
 ) {
     val interaction = remember { MutableInteractionSource() }
     val scale = rememberPressScale(interaction)
@@ -206,13 +207,14 @@ fun RoundIconButton(
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
+                enabled = enabled,
                 role = Role.Button,
                 onClick = onClick
             )
             .semantics { this.contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+        Icon(icon, contentDescription = null, tint = if (enabled) tint else tint.copy(alpha = 0.3f), modifier = Modifier.size(iconSize))
     }
 }
 

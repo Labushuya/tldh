@@ -1,5 +1,9 @@
 package dev.bitsbots.tldh.ui
 
+import dev.bitsbots.tldh.analysis.CorrectedText
+import dev.bitsbots.tldh.analysis.TextPlace
+import dev.bitsbots.tldh.analysis.TextUnit
+import dev.bitsbots.tldh.analysis.TextVersion
 import dev.bitsbots.tldh.job.CheckStop
 import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
@@ -87,14 +91,67 @@ object UiText {
     /** "„15 Uhr“", or what the accurate text may be missing. */
     fun understood(words: List<TranscriptWord>): String = if (words.isEmpty()) "Hier könnte etwas fehlen" else "„${quoted(words)}“"
 
-    /** What "Schnell" made of a place where "Genau" understood something else. */
-    fun otherUnderstood(words: List<TranscriptWord>): String =
-        if (words.isEmpty()) "„Schnell“ hat hier nichts verstanden." else "„Schnell“ hat „${quoted(words)}“ verstanden."
-
-    private fun quoted(words: List<TranscriptWord>, maxChars: Int = 80): String {
-        val text = words.joinToString(" ") { it.text }.trim().trimEnd(',', '.', '!', '?', ';', ':', '…').trim('„', '“', '"')
-        return if (text.length <= maxChars) text else text.take(maxChars).trimEnd() + " …"
+    /** What the other recognition made of a place: that of "Schnell" unless the text of "Schnell" is the one on the screen. */
+    fun otherUnderstood(words: List<TranscriptWord>, other: TextVersion = TextVersion.QUICK): String {
+        val name = if (other == TextVersion.QUICK) "„Schnell“" else "„Genau“"
+        return if (words.isEmpty()) "$name hat hier nichts verstanden." else "$name hat „${quoted(words)}“ verstanden."
     }
+
+    private fun quoted(words: List<TranscriptWord>): String = quoted(words.joinToString(" ") { it.text })
+
+    /** Short enough for a line or two, without the punctuation of the sentence it stands in. */
+    fun quoted(text: String, maxChars: Int = 80): String {
+        val clean = text.trim().trimEnd(',', '.', '!', '?', ';', ':', '…').trim('„', '“', '"')
+        return if (clean.length <= maxChars) clean else clean.take(maxChars).trimEnd() + " …"
+    }
+
+    // --- What the user says about a place ---
+
+    const val CONFIRMED = "Als richtig gemerkt."
+    const val NOTHING_MISSING = "Gemerkt: Hier fehlt nichts."
+    const val ACCEPTED = "Deine Korrektur ist übernommen."
+    const val DECLINED = "Nicht übernommen. In der anderen Fassung bleibt sie."
+    const val NOT_STORED = "Konnte nicht gespeichert werden. Vermutlich ist der Speicher voll."
+
+    /** Right after the user has said that [said] is what is said at [place]. */
+    fun changed(text: CorrectedText, place: TextPlace, said: String): String {
+        val before = text.wordsIn(place).joinToString(" ") { it.text }
+        return when {
+            said == before -> if (said.isEmpty()) NOTHING_MISSING else CONFIRMED
+            said.isEmpty() -> "„${quoted(before)}“ ist entfernt."
+            before.isEmpty() -> "„${quoted(said)}“ ist ergänzt."
+            // Only the punctuation, which is not quoted.
+            quoted(before) == quoted(said) -> "Geändert."
+            else -> "„${quoted(before)}“ ist jetzt „${quoted(said)}“."
+        }
+    }
+
+    fun reset(text: CorrectedText, place: TextPlace): String =
+        place.range.of(text.recognized).let { if (it.isEmpty()) "Zurückgesetzt." else "Hier steht wieder „${quoted(it)}“." }
+
+    /** What a place of the user's is, and what was there before. */
+    fun byUser(unit: TextUnit, recognized: List<TranscriptWord>): String {
+        val before = unit.range.of(recognized)
+        return when {
+            !unit.changed -> "Von dir bestätigt."
+            before.isEmpty() -> "Von dir ergänzt. Vorher fehlte hier Text."
+            unit.shown.isEmpty -> "Von dir entfernt. Erkannt wurde „${quoted(before)}“."
+            else -> "Von dir geändert. Erkannt wurde „${quoted(before)}“."
+        }
+    }
+
+    /** A correction from the other text whose place here is not certain. */
+    fun question(said: String, confirmed: Boolean): String = when {
+        said.isEmpty() -> "Du hast hier etwas entfernt. Übernehmen?"
+        confirmed -> "Von dir bestätigt: „${quoted(said)}“, übernehmen?"
+        else -> "Deine Korrektur: „${quoted(said)}“, übernehmen?"
+    }
+
+    /** What is in the text where that correction may belong. */
+    fun questionPlace(words: List<TranscriptWord>): String = if (words.isEmpty()) "Hier steht jetzt nichts." else "Hier steht jetzt „${quoted(words)}“."
+
+    /** In the line at the top, while the user still has to decide. */
+    fun openQuestions(count: Int): String = if (count == 1) "1 Korrektur offen" else "$count Korrekturen offen"
 
     /** "Wird genauer geprüft · 45 %" */
     fun checking(progress: Int): String = "Wird genauer geprüft · $progress %"

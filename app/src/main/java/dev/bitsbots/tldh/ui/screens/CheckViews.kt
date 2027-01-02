@@ -16,6 +16,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -26,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.bitsbots.tldh.analysis.Difference
 import dev.bitsbots.tldh.analysis.DifferenceFinding
+import dev.bitsbots.tldh.analysis.WordRange
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import dev.bitsbots.tldh.ui.SecondPass
 import dev.bitsbots.tldh.ui.UiText
@@ -53,7 +57,8 @@ internal fun CheckLine(state: SecondPass, accurateShown: Boolean, actions: Check
         is SecondPass.Stopped -> Triple(state.reason?.let(UiText::checkStopped) ?: "Schnelle Fassung", "Genauer prüfen", actions.onStart)
         is SecondPass.Done ->
             if (accurateShown) {
-                Triple("Genaue Fassung · ${UiText.differences(state.differences)}", "Schnelle anzeigen", { actions.onShow(false) })
+                val what = if (state.questions > 0) UiText.openQuestions(state.questions) else UiText.differences(state.differences)
+                Triple("Genaue Fassung · $what", "Schnelle anzeigen", { actions.onShow(false) })
             } else {
                 Triple(UiText.differencesFound(state.differences, state.critical), "Genaue Fassung anzeigen", { actions.onShow(true) })
             }
@@ -83,10 +88,18 @@ internal fun CheckLine(state: SecondPass, accurateShown: Boolean, actions: Check
 
 /** A difference about a number, a time, an amount or a negation, with what both understood. */
 @Composable
-internal fun DifferenceRow(finding: DifferenceFinding, words: List<TranscriptWord>, quickWords: List<TranscriptWord>, canPlay: Boolean, playing: Boolean, onPlay: () -> Unit) {
+internal fun DifferenceRow(
+    finding: DifferenceFinding,
+    words: List<TranscriptWord>,
+    quickWords: List<TranscriptWord>,
+    canPlay: Boolean,
+    playing: Boolean,
+    onPlay: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val difference = finding.difference
     Row(
-        modifier = Modifier.padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+        modifier = modifier.padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -117,7 +130,7 @@ internal fun differenceKey(difference: Difference): String = "difference-${diffe
  * comes to the same height again; above the transcript, the same section does.
  */
 internal class ReadingPlace {
-    private class Block(val firstWord: Int, val starts: IntArray) {
+    private class Block(val firstWord: Int, val starts: IntArray, val ends: IntArray) {
         var layout: TextLayoutResult? = null
         var coordinates: LayoutCoordinates? = null
 
@@ -127,15 +140,80 @@ internal class ReadingPlace {
 
     private class Anchor(val timeMs: Long?, val section: String?, val distance: Float)
 
+    /** Something the user has opened: a row, or words of the transcript. */
+    class Focus(val row: String?, val words: WordRange)
+
     private val blocks = HashMap<Int, Block>()
     private val sections = LinkedHashMap<String, LayoutCoordinates>()
+    private val heights = HashMap<String, Int>()
+    private val rows = HashMap<String, LayoutCoordinates>()
+
+    /** Sections above what the user looks at while the text is being changed. */
+    private var above: Set<String> = emptySet()
+
+    /** What was opened last. */
+    var focus: Focus? = null
     private var words: List<TranscriptWord> = emptyList()
 
     /** The top bar; reading begins below it. */
     var bar: LayoutCoordinates? = null
 
-    fun section(name: String, coordinates: LayoutCoordinates) {
-        sections[name] = coordinates
+    /**
+     * A section of the page. When it gets taller or shorter because of a correction further down, the page moves along
+     * in the same frame, so what the user looks at stays where it is.
+     */
+    fun section(name: String, scroll: ScrollState): Modifier = Modifier
+        .onGloballyPositioned { sections[name] = it }
+        .layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            val before = heights.put(name, placeable.height)
+            if (before != null && before != placeable.height && name in above) scroll.dispatchRawDelta((placeable.height - before).toFloat())
+            layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+        }
+
+    /** A row that can be opened. */
+    fun row(key: String): Modifier = Modifier.onGloballyPositioned { rows[key] = it }
+
+    /** Call while composing a changed text: the positions are still those of the one before. */
+    fun hold() {
+        val top = top() ?: return
+        val bottom = bar?.findRootCoordinates()?.size?.height?.toFloat() ?: return
+        val looksAt = focus?.let { bounds(it) }?.first?.takeIf { it in top..bottom } ?: top
+        above = sections.filterValues { it.isAttached && it.positionInRoot().y + it.size.height <= looksAt + 1f }.keys.toSet()
+    }
+
+    /** Call when the changed text is on the screen. */
+    fun release() {
+        above = emptySet()
+    }
+
+    /** Upper and lower edge of [focus] on the screen. Null if it is not there, e.g. in the part that is folded up. */
+    private fun bounds(focus: Focus): Pair<Float, Float>? {
+        if (focus.row != null) return rows[focus.row]?.takeIf { it.isAttached }?.let { it.positionInRoot().y to it.positionInRoot().y + it.size.height }
+        // A small mark between two words stands behind the first of them.
+        val wanted = if (focus.words.isEmpty) (focus.words.from - 1).coerceAtLeast(0).let { WordRange(it, it + 1) } else focus.words
+        val lines = blocks.values.mapNotNull { block ->
+            val first = maxOf(wanted.from - block.firstWord, 0)
+            val last = minOf(wanted.to - block.firstWord, block.starts.size) - 1
+            val layout = block.layout ?: return@mapNotNull null
+            val coordinates = block.coordinates?.takeIf { it.isAttached } ?: return@mapNotNull null
+            if (first > last || block.ends[last] > layout.layoutInput.text.length) return@mapNotNull null
+            val y = coordinates.positionInRoot().y
+            y + layout.getLineTop(layout.getLineForOffset(block.starts[first])) to y + layout.getLineBottom(layout.getLineForOffset(block.ends[last] - 1))
+        }
+        return if (lines.isEmpty()) null else lines.minOf { it.first } to lines.maxOf { it.second }
+    }
+
+    /** How far to scroll so that [focus] is visible between the top bar and [below], with a little room around it. */
+    fun hidden(focus: Focus, below: Float, room: Float): Float {
+        val (first, last) = bounds(focus) ?: return 0f
+        val top = top() ?: return 0f
+        return when {
+            // What is taller than the room there is begins at the top.
+            first - room < top || last - first + 2 * room > below - top -> first - room - top
+            last + room > below -> last + room - below
+            else -> 0f
+        }
     }
 
     fun newTranscript(words: List<TranscriptWord>) {
@@ -143,9 +221,11 @@ internal class ReadingPlace {
         blocks.clear()
     }
 
-    /** @param starts where each word of this block begins in its text. */
-    fun block(firstWord: Int, starts: IntArray, layout: TextLayoutResult? = null, coordinates: LayoutCoordinates? = null) {
-        val block = blocks[firstWord]?.takeIf { it.starts === starts } ?: Block(firstWord, starts).also { blocks[firstWord] = it }
+    /** @param starts where each word of this block begins in its text, and [ends] where it ends. */
+    fun block(firstWord: Int, starts: IntArray, ends: IntArray, layout: TextLayoutResult? = null, coordinates: LayoutCoordinates? = null) {
+        // Nothing to find in a block without words, and the next one begins with the same.
+        if (starts.isEmpty()) return
+        val block = blocks[firstWord]?.takeIf { it.starts === starts } ?: Block(firstWord, starts, ends).also { blocks[firstWord] = it }
         layout?.let { block.layout = it }
         coordinates?.let { block.coordinates = it }
     }

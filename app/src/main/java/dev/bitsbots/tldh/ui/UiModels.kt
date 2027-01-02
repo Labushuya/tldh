@@ -1,5 +1,7 @@
 package dev.bitsbots.tldh.ui
 
+import dev.bitsbots.tldh.analysis.CorrectedText
+import dev.bitsbots.tldh.analysis.Correction
 import dev.bitsbots.tldh.analysis.DifferenceFinding
 import dev.bitsbots.tldh.analysis.TextComparison
 import dev.bitsbots.tldh.device.RunVerdict
@@ -49,15 +51,26 @@ sealed interface SecondPass {
     /** "Genauer prüfen" starts it. [reason] says why it did not run by itself or not to its end. */
     data class Stopped(val reason: CheckStop?) : SecondPass
 
-    /** Both texts are there, and the user can switch between them. */
+    /** Both texts are there, and the user can switch between them. What the user has corrected or confirmed does not count. */
     data class Done(
         val differences: Int,
         /** Those about a number, a time, an amount or a negation. */
-        val critical: Int
+        val critical: Int,
+        /** Corrections in the quick text that nobody can say the place of in the accurate one. */
+        val questions: Int = 0
     ) : SecondPass
 }
 
-/** What the text of "Genau" is compared with, and what came of it. */
+/** The last change somebody has made to a text, as long as it can be taken back with one tap. */
+data class TextChange(
+    val message: String,
+    /** What all corrections were before. */
+    val before: List<Correction>,
+    /** False if the phone could not store it, e.g. because the storage is full. */
+    val stored: Boolean = true
+)
+
+/** What the text of "Genau" is compared with, and what came of it. Counts the words as they are shown. */
 class CheckedText(
     val comparison: TextComparison,
     val quickWords: List<TranscriptWord>,
@@ -77,7 +90,9 @@ sealed interface TldhUiState {
         val title: String,
         val subtitle: String,
         /** Set exactly for the text of "Genau" that checked one of "Schnell". */
-        val checked: CheckedText? = null
+        val checked: CheckedText? = null,
+        /** How the words of [transcription] came about: what was recognized and what the user made of it. */
+        val text: CorrectedText = CorrectedText.of(transcription.words, transcription.gaps, transcription.possibleGaps)
     ) : TldhUiState
 
     /** The file can't be used; there is no voice note open any more. */

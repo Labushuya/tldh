@@ -126,9 +126,13 @@ class CorrectedText private constructor(
         )
     }
 
+    /** Looks only at the place and what is next to it: this is asked while drawing, too. */
     private fun indicesIn(place: TextPlace): IntRange? {
-        val first = units.indexOfFirst { place.covers(it.place) }
-        return if (first < 0) null else first..units.indexOfLast { place.covers(it.place) }
+        val (from, to) = place.range
+        if (from < 0 || to < from || to > recognized.size) return null
+        val near = (if (from > 0) unitOfWord[from - 1] else 0)..(if (to < recognized.size) unitOfWord[to] else units.lastIndex)
+        val first = near.firstOrNull { place.covers(units[it].place) } ?: return null
+        return first..near.last { place.covers(units[it].place) }
     }
 
     /** What is at [place]; empty if there is no such place in this text. */

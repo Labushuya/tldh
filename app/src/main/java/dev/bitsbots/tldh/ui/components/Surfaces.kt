@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -179,8 +180,11 @@ fun DrawScope.drawMarkGlyph(unit: Float, originOffset: Float, color: Color) {
     drawCircle(color, radius = 4f * unit, center = Offset((72f - originOffset) * unit, (54f - originOffset) * unit))
 }
 
-/** Second cue besides color for uncertain words: dotted = unsure, wavy = very unsure. Faint is dotted without a tint. */
-enum class MarkStyle { Faint, Dotted, Wavy }
+/**
+ * Second cue besides color for uncertain words: dotted = unsure, wavy = very unsure. Faint is dotted without a tint.
+ * Own is a plain thin line below what the user has written.
+ */
+enum class MarkStyle { Faint, Dotted, Wavy, Own }
 
 /** A marked range; [tag] lets a tap handler find what was marked (e.g. the word index). */
 data class TextMark(val start: Int, val end: Int, val style: MarkStyle, val tag: Int = -1)
@@ -188,13 +192,14 @@ data class TextMark(val start: Int, val end: Int, val style: MarkStyle, val tag:
 fun markColor(style: MarkStyle): Color = when (style) {
     MarkStyle.Faint, MarkStyle.Dotted -> TldhColors.Unsure
     MarkStyle.Wavy -> TldhColors.Danger
+    MarkStyle.Own -> TldhColors.TextMuted
 }
 
 /** Marked words read in full text color inside muted text; tint and underline are drawn by MarkedText. */
 val MarkEmphasis = SpanStyle(color = TldhColors.Text)
 
 private fun markTint(style: MarkStyle): Color? = when (style) {
-    MarkStyle.Faint -> null
+    MarkStyle.Faint, MarkStyle.Own -> null
     MarkStyle.Dotted -> markColor(style).copy(alpha = 0.15f)
     MarkStyle.Wavy -> markColor(style).copy(alpha = 0.18f)
 }
@@ -207,6 +212,9 @@ private fun markTint(style: MarkStyle): Color? = when (style) {
  * go through one gesture handler that maps the touch position to a character offset instead, and
  * the tint and underline geometry is computed once per text layout, not on every frame. Tints are
  * drawn rather than set as span backgrounds, so the text itself stays cheap to lay out.
+ *
+ * @param selected characters to highlight. Read only while drawing, so that picking something lays out nothing again.
+ * @param onTap gets the character under the finger, in the whole text and not only in [marks].
  */
 @Composable
 fun MarkedText(
@@ -218,17 +226,22 @@ fun MarkedText(
     maxLines: Int = Int.MAX_VALUE,
     inlineContent: Map<String, InlineTextContent> = emptyMap(),
     onLayout: ((TextLayoutResult) -> Unit)? = null,
+    selected: () -> TextRange? = { null },
+    onTap: ((Int) -> Unit)? = null,
     onMarkTap: ((TextMark) -> Unit)? = null
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val geometry = remember { MarkGeometryCache() }
-    val currentOnTap by rememberUpdatedState(onMarkTap)
-    val tapModifier = if (onMarkTap != null && marks.isNotEmpty()) {
+    val currentOnMarkTap by rememberUpdatedState(onMarkTap)
+    val currentOnTap by rememberUpdatedState(onTap)
+    val tapModifier = if (onTap != null || (onMarkTap != null && marks.isNotEmpty())) {
         Modifier.pointerInput(marks) {
             detectTapGestures { position ->
                 val result = layout ?: return@detectTapGestures
                 val offset = result.getOffsetForPosition(position)
-                marks.firstOrNull { offset >= it.start && offset <= it.end }?.let { currentOnTap?.invoke(it) }
+                marks.firstOrNull { offset >= it.start && offset <= it.end }?.let { currentOnMarkTap?.invoke(it) }
+                // Next to the end of a line there is no word.
+                if (position.x <= result.getLineRight(result.getLineForOffset(offset)) + TAP_SLACK.toPx()) currentOnTap?.invoke(offset)
             }
         }
     } else {
@@ -250,6 +263,7 @@ fun MarkedText(
             .drawBehind {
                 val result = layout ?: return@drawBehind
                 val fontPx = if (style.fontSize.isSpecified) style.fontSize.toPx() else 16.dp.toPx()
+                selected()?.let { range -> markSegments(result, TextMark(range.start, range.end, MarkStyle.Own)).forEach { drawSelection(it, fontPx) } }
                 geometry.get(result, marks).forEach { drawMark(it, fontPx) }
             }
     )
@@ -293,6 +307,16 @@ internal fun markSegments(layout: TextLayoutResult, mark: TextMark): List<MarkSe
     }
 }
 
+private val TAP_SLACK = 12.dp
+
+private fun DrawScope.drawSelection(segment: MarkSegment, fontPx: Float) {
+    val pad = 3.dp.toPx()
+    val topLeft = Offset(segment.left - pad, segment.baseline - fontPx * 1.05f)
+    val size = Size(segment.right - segment.left + 2 * pad, fontPx * 1.45f)
+    drawRoundRect(TldhColors.Glow.copy(alpha = 0.34f), topLeft, size, CornerRadius(4.dp.toPx()))
+    drawRoundRect(TldhColors.Glow, topLeft, size, CornerRadius(4.dp.toPx()), style = Stroke(1.dp.toPx()))
+}
+
 private fun DrawScope.drawMark(segment: MarkSegment, fontPx: Float) {
     val left = segment.left
     val right = segment.right
@@ -317,6 +341,7 @@ private fun DrawScope.drawMark(segment: MarkSegment, fontPx: Float) {
                 x += step
             }
         }
+        MarkStyle.Own -> drawLine(color, Offset(left, y), Offset(right, y), strokeWidth = 1.dp.toPx())
         MarkStyle.Wavy -> {
             val amplitude = 1.6.dp.toPx()
             val half = 2.5.dp.toPx()

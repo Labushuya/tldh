@@ -5,7 +5,14 @@ import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import dev.bitsbots.tldh.BuildConfig
+import dev.bitsbots.tldh.analysis.CorrectedText
+import dev.bitsbots.tldh.analysis.Correction
+import dev.bitsbots.tldh.analysis.CorrectionQuestion
+import dev.bitsbots.tldh.analysis.OtherText
+import dev.bitsbots.tldh.analysis.SpokenForm
 import dev.bitsbots.tldh.analysis.TextComparison
+import dev.bitsbots.tldh.analysis.TextPlace
+import dev.bitsbots.tldh.analysis.TextVersion
 import dev.bitsbots.tldh.audio.AudioIngestException
 import dev.bitsbots.tldh.audio.AudioIngestor
 import dev.bitsbots.tldh.audio.WaveformSampler
@@ -20,6 +27,8 @@ import dev.bitsbots.tldh.job.CheckResult
 import dev.bitsbots.tldh.job.CheckStatus
 import dev.bitsbots.tldh.job.CheckStop
 import dev.bitsbots.tldh.job.DiscardReason
+import dev.bitsbots.tldh.job.Draft
+import dev.bitsbots.tldh.job.Drafts
 import dev.bitsbots.tldh.job.JobMeta
 import dev.bitsbots.tldh.job.JobRecord
 import dev.bitsbots.tldh.job.JobRecovery
@@ -53,6 +62,7 @@ import dev.bitsbots.tldh.transcription.TestOutcome
 import dev.bitsbots.tldh.transcription.TestResult
 import dev.bitsbots.tldh.transcription.TestResults
 import dev.bitsbots.tldh.transcription.TinyAsrGerman
+import dev.bitsbots.tldh.transcription.TranscriptWord
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.TranscriptionStatus
 import dev.bitsbots.tldh.transcription.WhisperDecoding
@@ -67,6 +77,7 @@ import dev.bitsbots.tldh.ui.PendingAudio
 import dev.bitsbots.tldh.ui.ProcessingInfo
 import dev.bitsbots.tldh.ui.ProcessingStage
 import dev.bitsbots.tldh.ui.SecondPass
+import dev.bitsbots.tldh.ui.TextChange
 import dev.bitsbots.tldh.ui.TldhUiState
 import dev.bitsbots.tldh.ui.UiText
 import dev.bitsbots.tldh.ui.UpdateController
@@ -159,6 +170,16 @@ class TldhEngine private constructor(private val context: Context) {
     /** Goes with [TldhUiState.Result]; null if "Genau" has nothing to do with this voice note. */
     val secondPass: StateFlow<SecondPass?> = _secondPass.asStateFlow()
 
+    private val _drafts = MutableStateFlow(Drafts())
+
+    /** The place of each text that somebody has open, and what they have typed for it. Survives the end of the app. */
+    val drafts: StateFlow<Drafts> = _drafts.asStateFlow()
+
+    private val _change = MutableStateFlow<TextChange?>(null)
+
+    /** Set right after the user has changed something about a text. */
+    val change: StateFlow<TextChange?> = _change.asStateFlow()
+
     private val _models = MutableStateFlow(
         ModelUiState(
             offered = offeredModels,
@@ -201,6 +222,10 @@ class TldhEngine private constructor(private val context: Context) {
 
     /** The second pass with "Genau" over the finished result. Separate, because the result stays usable meanwhile. */
     private var checkJob: Job? = null
+
+    /** Builds the result again after a correction. */
+    private var rebuildJob: Job? = null
+    private var draftsJob: Job? = null
 
     /** Both texts of the open voice note, once it is checked. */
     private var versions: Versions? = null
@@ -422,7 +447,7 @@ class TldhEngine private constructor(private val context: Context) {
         activeRecord = record
         storeIfPossible(record)
 
-        val result = withContext(Dispatchers.Default) { resultOf(record, pcm) }
+        val result = withContext(Dispatchers.Default) { resultOf(record, textOf(record), pcm) }
         // Let the waveform finish contracting into the mark when someone is watching.
         val remaining = FINISH_ANIMATION_MS - (SystemClock.elapsedRealtime() - summarizeStarted)
         if (uiVisible && remaining > 0) delay(remaining)
@@ -624,37 +649,61 @@ class TldhEngine private constructor(private val context: Context) {
      * Stores the state of a finished result. A failure (full disk) must not keep the result from the
      * user: it is shown from memory, and after a restart the transcription runs again.
      */
-    private suspend fun storeIfPossible(record: JobRecord) = withContext(storing) {
+    private suspend fun storeIfPossible(record: JobRecord): Boolean = withContext(storing) {
         try {
             jobStore.write(record)
+            true
         } catch (error: Exception) {
             Log.w(TAG, "Result state not stored", error)
+            false
         }
     }
 
-    /** What the result screen needs. A restored result is built exactly like a fresh one. */
-    private fun resultOf(record: JobRecord, pcm: File?, doubtful: Set<Int> = emptySet()): TldhUiState.Result {
-        val blank = record.transcript.isNullOrBlank()
+    /**
+     * One of the texts of [record] with what the user said laid over it. [comparison] is known once there are two.
+     * Whatever is wrong with the corrections, the text itself is there.
+     */
+    private fun textOf(record: JobRecord, version: TextVersion = TextVersion.QUICK, comparison: TextComparison? = null): CorrectedText {
+        val accurate = record.check?.result
+        fun with(corrections: List<Correction>) = if (version == TextVersion.QUICK || accurate == null) {
+            val other = if (accurate != null && comparison != null) OtherText(accurate.words, comparison.links) else null
+            CorrectedText.of(record.words, record.gaps, record.possibleGaps, corrections, TextVersion.QUICK, other)
+        } else {
+            val other = comparison?.let { found -> OtherText(record.words, found.links, found.differences.filter { it.accurate.isEmpty }) }
+            CorrectedText.of(accurate.words, accurate.gaps, accurate.possibleGaps, corrections, TextVersion.ACCURATE, other)
+        }
+        return try {
+            with(record.corrections)
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Corrections not usable: ${error.javaClass.simpleName}")
+            with(emptyList())
+        }
+    }
+
+    /** What the result screen needs: [text] and everything that follows from it. A restored result is built exactly like a fresh one. */
+    private fun resultOf(record: JobRecord, text: CorrectedText, pcm: File?, doubtful: Set<Int> = emptySet()): TldhUiState.Result {
+        val transcript = (if (text.checkedByUser == 0) record.transcript else text.words.joinToString(" ") { it.text })?.takeIf { it.isNotBlank() }
+        val blank = transcript == null
         // Jobs from before the model was stored were all done by Whisper.
         val recognition = RecognitionModels.byId(record.modelId)?.engine ?: RecognitionEngine.WHISPER
         val outcome = TranscriptionOutcome(
             status = if (blank) TranscriptionStatus.FAILED else TranscriptionStatus.COMPLETED,
-            transcript = record.transcript?.takeIf { it.isNotBlank() },
+            transcript = transcript,
             message = when {
                 !blank -> "Lokal transkribiert."
-                record.gaps.isNotEmpty() -> "In dieser Aufnahme wird gesprochen, aber es wurde kein Wort verstanden."
+                text.gaps.isNotEmpty() -> "In dieser Aufnahme wird gesprochen, aber es wurde kein Wort verstanden."
                 else -> "In dieser Aufnahme wurde keine Sprache erkannt."
             },
             engine = recognition.label,
             elapsedMs = record.elapsedMs,
             modelName = record.modelName,
-            words = record.words,
+            words = text.words,
             pcmFile = pcm,
             sampleRate = record.sampleRate,
             performance = record.performance,
-            gaps = record.gaps,
-            possibleGaps = record.possibleGaps,
-            muchMissing = SpeechGaps.isMuch(record.gaps, audioMs = (record.pcmBytes ?: 0L) / 2 * 1000 / record.sampleRate),
+            gaps = text.gaps,
+            possibleGaps = text.possibleGaps,
+            muchMissing = SpeechGaps.isMuch(text.gaps, audioMs = (record.pcmBytes ?: 0L) / 2 * 1000 / record.sampleRate),
             mayOmitWords = recognition.mayOmitWords,
             doubtful = doubtful
         )
@@ -663,7 +712,14 @@ class TldhEngine private constructor(private val context: Context) {
             else -> "Teilen (ACTION_SEND)"
         }
         val summary = RuleBasedSummaryEngine().summarize(requireNotNull(record.meta).toAudioMetadata(), outcome, record.createdAtMs, source)
-        return TldhUiState.Result(summary = summary, transcription = outcome, title = record.title, subtitle = record.subtitle)
+        val byUser = listOfNotNull(text.checkedByUser.takeIf { it > 0 }?.let { "Von dir geändert oder bestätigt: $it ${if (it == 1) "Stelle" else "Stellen"}" })
+        return TldhUiState.Result(
+            summary = summary.copy(technicalDetails = summary.technicalDetails + byUser),
+            transcription = outcome,
+            title = record.title,
+            subtitle = record.subtitle,
+            text = text
+        )
     }
 
     /** Runs [work] as the processing step [token] and shows what came of it. */
@@ -688,8 +744,14 @@ class TldhEngine private constructor(private val context: Context) {
 
     // --- The second pass ---
 
-    private class Versions(val quick: TldhUiState.Result, val accurate: TldhUiState.Result, checked: CheckedText) {
-        val done = SecondPass.Done(checked.comparison.differences.size, checked.critical.size)
+    private class Versions(
+        val quick: TldhUiState.Result,
+        val accurate: TldhUiState.Result,
+        /** As recognized; stays the same whatever the user corrects. */
+        val comparison: TextComparison,
+        val done: SecondPass.Done
+    ) {
+        fun of(version: TextVersion) = if (version == TextVersion.QUICK) quick else accurate
     }
 
     /** Shows a result that is not checked (yet), and starts the check if it is still to be done. */
@@ -740,6 +802,7 @@ class TldhEngine private constructor(private val context: Context) {
     /** Switches between both texts of a checked voice note. */
     fun showVersion(accurate: Boolean) {
         val both = versions ?: return
+        _change.value = null
         if (_flow.value is TldhUiState.Result) _flow.value = if (accurate) both.accurate else both.quick
     }
 
@@ -770,9 +833,10 @@ class TldhEngine private constructor(private val context: Context) {
                     return
                 }
                 val counted = (activeRecord ?: return).let { it.copy(resultOpens = 0, check = CheckRecord(CheckStatus.OPEN, (it.check?.attempts ?: 0) + 1)) }
+                // At once: what the user corrects while this is written must not be lost.
+                activeRecord = counted
                 // Without a stored count nothing starts: it could repeat on every start.
                 withContext(storing) { jobStore.write(counted) }
-                activeRecord = counted
                 val threads = threadsFor(CohereNano.engine, state)
                 val running = currentCoroutineContext()[Job]
                 val (run, performance) = recognize(counted, CohereNano, pcm, threads.count) { progress, _ ->
@@ -788,30 +852,19 @@ class TldhEngine private constructor(private val context: Context) {
                 return
             }
             val (gaps, possibleGaps) = findGaps(pcm, (activeRecord ?: return).sampleRate, run)
-            val checked = (activeRecord ?: return).let { record ->
-                record.copy(
-                    // In the background the accurate text is about to be shown for the first time.
-                    resultOpens = if (uiVisible) record.resultOpens else 1,
-                    check = CheckRecord(
-                        CheckStatus.DONE,
-                        attempts = record.check?.attempts ?: 1,
-                        result = CheckResult(
-                            transcript = run.transcript.takeIf { it.isNotBlank() },
-                            words = run.words,
-                            gaps = gaps,
-                            possibleGaps = possibleGaps,
-                            performance = performance,
-                            modelId = CohereNano.id,
-                            modelName = nameOf(CohereNano, recognizer, threads),
-                            elapsedMs = run.elapsedMs
-                        )
-                    )
-                )
-            }
-            val both = withContext(Dispatchers.Default) { versionsOf(checked, pcm) }
-            activeRecord = checked
-            storeIfPossible(checked)
-            showChecked(both)
+            finishCheck(
+                CheckResult(
+                    transcript = run.transcript.takeIf { it.isNotBlank() },
+                    words = run.words,
+                    gaps = gaps,
+                    possibleGaps = possibleGaps,
+                    performance = performance,
+                    modelId = CohereNano.id,
+                    modelName = nameOf(CohereNano, recognizer, threads),
+                    elapsedMs = run.elapsedMs
+                ),
+                pcm
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
@@ -827,10 +880,29 @@ class TldhEngine private constructor(private val context: Context) {
         }
     }
 
-    /** Never changes a text somebody is reading: there the accurate one is only offered. */
+    /** Adds the second text to the open voice note, as it is by then: the user may be correcting it all the time. */
+    private suspend fun finishCheck(result: CheckResult, pcm: File) {
+        val record = activeRecord ?: return
+        val check = CheckRecord(CheckStatus.DONE, attempts = record.check?.attempts ?: 1, result = result)
+        val both = withContext(Dispatchers.Default) { versionsOf(record.copy(check = check), pcm) }
+        val checked = (activeRecord ?: return).let {
+            // In the background the accurate text is about to be shown for the first time.
+            it.copy(resultOpens = if (uiVisible) it.resultOpens else 1, check = check)
+        }
+        activeRecord = checked
+        storeIfPossible(checked)
+        // Otherwise something was corrected while this was written, and both are there already, with that.
+        if (versions == null) showChecked(both)
+        if (activeRecord?.corrections !== record.corrections) rebuildResult()
+    }
+
+    /**
+     * Never changes a text somebody is reading: there the accurate one is only offered. The same if they have left in
+     * the middle of correcting a place: they come back to what they were doing.
+     */
     private fun showChecked(both: Versions) {
         versions = both
-        if (!uiVisible) _flow.value = both.accurate
+        if (!uiVisible && _drafts.value.quick == null) _flow.value = both.accurate
         _secondPass.value = both.done
         if (!uiVisible) WorkNotifications.notifyFinished(context, both.accurate)
     }
@@ -849,34 +921,173 @@ class TldhEngine private constructor(private val context: Context) {
         storeIfPossible(changed)
     }
 
-    /** Both texts of a checked job. Takes a moment, so call it off the main thread. */
-    private fun versionsOf(record: JobRecord, pcm: File?): Versions {
+    /**
+     * Both texts of a checked job. Takes a moment, so call it off the main thread. The comparison is the longest part
+     * and stays the same, so hand it in as [known] when only corrections have changed.
+     */
+    private fun versionsOf(record: JobRecord, pcm: File?, known: TextComparison? = null): Versions {
         val result = requireNotNull(record.check?.result)
         val source = record.subtitle.removeSuffix(" · ${UiText.transcribedIn(record.elapsedMs)}")
         val accurate = record.copy(
             subtitle = listOfNotNull(source, UiText.checkedIn(result.elapsedMs)).joinToString(" · "),
             transcript = result.transcript,
-            words = result.words,
-            gaps = result.gaps,
-            possibleGaps = result.possibleGaps,
             performance = result.performance,
             modelId = result.modelId,
             modelName = result.modelName,
             elapsedMs = result.elapsedMs
         )
-        val comparison = TextComparison.of(record.words, result.words)
-        val critical = comparison.critical(record.words, result.words, result.gaps)
-        val checked = CheckedText(comparison, record.words, critical)
-        val shown = resultOf(accurate, pcm, doubtful = critical.flatMap { it.difference.accurate.from until it.difference.accurate.to }.toSet())
-        val details = "Vergleich mit „Schnell“: ${UiText.differences(comparison.differences.size)}, davon ${critical.size} bei Zahlen, Zeiten oder Verneinungen"
+        val comparison = known ?: TextComparison.of(record.words, result.words)
+        val text = textOf(record, TextVersion.ACCURATE, comparison)
+        val open = comparison.openIn(text, record.words)
+        val critical = open.critical(record.words, text.words, text.gaps)
+        // Where the user is asked about a correction of theirs, one question is enough.
+        val asked = text.questions.flatMap { text.unitsIn(it.place) }.toSet()
+        val listed = critical.filterNot { (difference) ->
+            (difference.accurate.from until difference.accurate.to).any { text.unitAt(it) in asked } || asked.any { it.opening?.difference?.quick == difference.quick }
+        }
+        val shown = resultOf(accurate, text, pcm, doubtful = critical.flatMap { it.difference.accurate.from until it.difference.accurate.to }.toSet())
+        val details = comparison.differences.let { all ->
+            "Vergleich mit „Schnell“: ${UiText.differences(all.size)}, davon ${all.count { it.critical }} bei Zahlen, Zeiten oder Verneinungen"
+        }
         return Versions(
-            quick = resultOf(record, pcm),
+            quick = resultOf(record, textOf(record, TextVersion.QUICK, comparison), pcm),
             accurate = shown.copy(
                 summary = shown.summary.copy(technicalDetails = shown.summary.technicalDetails + details),
-                checked = checked
+                checked = CheckedText(open, record.words, listed)
             ),
-            checked = checked
+            comparison = comparison,
+            done = SecondPass.Done(open.differences.size, critical.size, text.questions.size)
         )
+    }
+
+    // --- What the user says about the text ---
+
+    private val shownText: CorrectedText? get() = (_flow.value as? TldhUiState.Result)?.text
+
+    /** Opens a place of the text on the screen, or another one instead. Null closes it, with what was typed for it. */
+    fun openPlace(place: TextPlace?) {
+        if (place != null) _change.value = null
+        setDraft(place?.let { Draft(it) })
+    }
+
+    /** What is typed for the open place so far. Null goes back to only looking at it. */
+    fun type(text: String?) {
+        val draft = shownText?.let { _drafts.value.of(it.version) } ?: return
+        setDraft(draft.copy(typed = text?.take(Correction.MAX_CHARS)))
+    }
+
+    /** What the other recognition understood at [place], unless it is the same. Null also without another one. */
+    fun otherAt(place: TextPlace): List<TranscriptWord>? {
+        val both = versions ?: return null
+        val text = shownText ?: return null
+        val there = both.comparison.links.counterpart(text.version, place.range).takeIf { it.whole } ?: return null
+        val words = there.range.of(both.of(text.version.other).text.recognized)
+        fun textOf(words: List<TranscriptWord>) = words.joinToString(" ") { it.text }
+        return words.takeUnless { SpokenForm.same(textOf(it), textOf(text.wordsIn(place))) }
+    }
+
+    /** At the open place the user says what is said. Empty: nothing. */
+    fun correctPlace(said: String) = changeAtPlace { text, corrections, place ->
+        UiText.changed(text, place, Correction.clean(said)) to text.correct(corrections, place, said)
+    }
+
+    /** "Stimmt so" */
+    fun confirmPlace() = changeAtPlace { text, corrections, place ->
+        (if (text.wordsIn(place).isEmpty()) UiText.NOTHING_MISSING else UiText.CONFIRMED) to text.confirm(corrections, place)
+    }
+
+    /** "Zurücksetzen": what was recognized is back, in both texts. */
+    fun resetPlace() = changeAtPlace { text, corrections, place ->
+        UiText.reset(text, place) to corrections - text.unitsIn(place).mapNotNull { it.correction }.toSet()
+    }
+
+    /** The answer to "Deine Korrektur: …, übernehmen?" */
+    fun answer(question: CorrectionQuestion, accept: Boolean) {
+        val text = shownText ?: return
+        val record = activeRecord ?: return
+        if (question.correction !in record.corrections) return
+        change(if (accept) UiText.ACCEPTED else UiText.DECLINED, text.answer(record.corrections, question, accept))
+    }
+
+    /** "Rückgängig" */
+    fun undoChange() {
+        val change = _change.value ?: return
+        _change.value = null
+        setCorrections(change.before)
+    }
+
+    fun forgetChange(change: TextChange) {
+        _change.compareAndSet(change, null)
+    }
+
+    private fun changeAtPlace(change: (CorrectedText, List<Correction>, TextPlace) -> Pair<String, List<Correction>>) {
+        val text = shownText ?: return
+        val record = activeRecord ?: return
+        val place = _drafts.value.of(text.version)?.place ?: return
+        val (message, corrections) = change(text, record.corrections, place)
+        change(message, corrections)
+    }
+
+    private fun change(message: String, corrections: List<Correction>) {
+        val before = (activeRecord ?: return).corrections
+        if (corrections != before) {
+            _change.value = TextChange(message, before)
+            setCorrections(corrections)
+        }
+        // Only now: should the app end in between, what was typed is still there.
+        setDraft(null)
+    }
+
+    /** Stored at once. The result follows from it off the main thread, and the text on the screen stays until then. */
+    private fun setCorrections(corrections: List<Correction>) {
+        val record = (activeRecord ?: return).copy(corrections = corrections)
+        activeRecord = record
+        scope.launch { if (!storeIfPossible(record)) _change.update { it?.copy(stored = false) } }
+        rebuildResult()
+    }
+
+    private fun rebuildResult() {
+        rebuildJob?.cancel()
+        rebuildJob = scope.launch { rebuild() }
+    }
+
+    private suspend fun rebuild() {
+        while (true) {
+            val record = activeRecord ?: return
+            val pcm = (_flow.value as? TldhUiState.Result ?: return).transcription.pcmFile
+            val comparison = versions?.comparison
+            val checked = record.check?.result != null
+            val both = if (checked) withContext(Dispatchers.Default) { versionsOf(record, pcm, comparison) } else null
+            val single = if (checked) null else withContext(Dispatchers.Default) { resultOf(record, textOf(record), pcm) }
+            // The check has ended meanwhile; another correction starts this again anyway.
+            if (activeRecord?.check?.result !== record.check?.result) continue
+            val version = shownText?.version ?: return
+            if (both != null) {
+                versions = both
+                _secondPass.value = both.done
+            }
+            _flow.value = both?.of(version) ?: single ?: return
+            return
+        }
+    }
+
+    private fun setDraft(draft: Draft?) {
+        val version = shownText?.version ?: return
+        val drafts = _drafts.value.with(version, draft)
+        if (drafts == _drafts.value) return
+        _drafts.value = drafts
+        val id = (activeRecord ?: return).id
+        // Of letters typed quickly one after the other, only the last state has to be written.
+        draftsJob?.cancel()
+        draftsJob = scope.launch {
+            withContext(storing) {
+                try {
+                    jobStore.writeDrafts(id, drafts)
+                } catch (error: Exception) {
+                    Log.w(TAG, "Draft not stored: ${error.javaClass.simpleName}")
+                }
+            }
+        }
     }
 
     /** What a restart does with the check of a stored result. */
@@ -991,8 +1202,12 @@ class TldhEngine private constructor(private val context: Context) {
         insistedOn = emptySet()
         checkInsistedOn = emptySet()
         checkJob?.cancel()
+        rebuildJob?.cancel()
+        draftsJob?.cancel()
         _secondPass.value = null
         versions = null
+        _drafts.value = Drafts()
+        _change.value = null
         val ended = listOfNotNull(activeRecord?.id) + unreadable
         activeRecord = null
         unreadable = emptyList()
@@ -1077,13 +1292,19 @@ class TldhEngine private constructor(private val context: Context) {
         try {
             // Without a usable copy the text is still worth showing, only listening is off.
             val pcm = withContext(Dispatchers.IO) { jobStore.pcmFileOf(counted.id).takeIf { jobStore.pcmComplete(counted) } }
+            val drafts = withContext(Dispatchers.IO) { jobStore.readDrafts(counted.id) }
+            fun Draft.ifStillIn(text: CorrectedText) = takeIf { text.unitsIn(it.place).isNotEmpty() }
             if (counted.check?.status == CheckStatus.DONE) {
                 val both = withContext(Dispatchers.Default) { versionsOf(counted, pcm) }
+                _drafts.value = Drafts(drafts.quick?.ifStillIn(both.quick.text), drafts.accurate?.ifStillIn(both.accurate.text))
                 versions = both
                 _secondPass.value = both.done
-                _flow.value = both.accurate
+                // Whoever was correcting the quick text goes on with that.
+                _flow.value = if (_drafts.value.run { quick != null && accurate == null }) both.quick else both.accurate
             } else {
-                showUnchecked(counted, withContext(Dispatchers.Default) { resultOf(counted, pcm) })
+                val result = withContext(Dispatchers.Default) { resultOf(counted, textOf(counted), pcm) }
+                _drafts.value = Drafts(quick = drafts.quick?.ifStillIn(result.text))
+                showUnchecked(counted, result)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

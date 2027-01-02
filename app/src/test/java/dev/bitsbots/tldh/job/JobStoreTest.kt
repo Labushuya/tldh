@@ -1,5 +1,7 @@
 package dev.bitsbots.tldh.job
 
+import dev.bitsbots.tldh.analysis.TextPlace
+import dev.bitsbots.tldh.analysis.WordRange
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -61,6 +63,42 @@ class JobStoreTest {
             // expected
         }
         assertEquals(emptyList<String>(), root.list()!!.toList())
+    }
+
+    /** A file larger than that is not read again, so the last one that is must stay. */
+    @Test
+    fun aStateThatIsTooLargeDoesNotReplaceTheLastOne() {
+        setUp()
+        val record = readyJob()
+        try {
+            store.write(record.copy(title = "x".repeat(2 * 1024 * 1024)))
+            fail("must not be written")
+        } catch (_: JobStorageException) {
+            // expected
+        }
+        assertEquals(record, store.read(record.id))
+    }
+
+    @Test
+    fun whatIsBeingTypedHasAFileOfItsOwnThatGoesWhenItIsDone() {
+        setUp()
+        val record = readyJob()
+        assertEquals(Drafts(), store.readDrafts(record.id))
+        val drafts = Drafts(quick = Draft(TextPlace(WordRange(1, 2), null), typed = "fünf"))
+        store.writeDrafts(record.id, drafts)
+        assertEquals(drafts, store.readDrafts(record.id))
+        store.writeDrafts(record.id, Drafts())
+        assertFalse(File(store.dirOf(record.id), JobStore.DRAFTS_NAME).exists())
+        assertEquals(record, store.read(record.id))
+        // It never brings back a job that has ended.
+        assertTrue(store.retire(record.id))
+        try {
+            store.writeDrafts(record.id, drafts)
+            fail("must not be written")
+        } catch (_: JobStorageException) {
+            // expected
+        }
+        assertFalse(store.dirOf(record.id).exists())
     }
 
     @Test
