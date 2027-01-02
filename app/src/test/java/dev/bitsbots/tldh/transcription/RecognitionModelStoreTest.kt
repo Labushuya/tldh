@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.sun.net.httpserver.HttpServer
 import dev.bitsbots.tldh.device.PhoneNeeds
+import dev.bitsbots.tldh.job.HeldFile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -390,6 +391,17 @@ class RecognitionModelStoreTest {
         assertEquals(listOf("/speech"), requests)
         assertFalse(store.removeDamaged(model))
         assertEquals(emptyMap<RecognitionModel, Long>(), store.unfinished(listOf(model)))
+    }
+
+    @Test
+    fun aFileThatCannotBeReadAtTheMomentIsNotTakenForDamaged() {
+        assertNull(download())
+        HeldFile(store.filesOf(model)[0]).use {
+            assertFalse(store.removeDamaged(model))
+            assertEquals(setOf("speech", "pauses"), filesOnDisk())
+        }
+        assertFalse(store.removeDamaged(model))
+        assertTrue(store.isInstalled(model))
     }
 
     @Test

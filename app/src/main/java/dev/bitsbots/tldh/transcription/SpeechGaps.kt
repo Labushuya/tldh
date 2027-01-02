@@ -16,9 +16,12 @@ data class TimeSpan(val startMs: Long, val endMs: Long) {
 /** A stretch in which somebody speaks, but the recognition wrote no words. */
 typealias SpeechGap = TimeSpan
 
-/** How many words come before this gap; that is its place in the transcript. */
+/**
+ * How many words come before this gap; that is its place in the transcript. A gap begins where the word before it
+ * ends, and that can be where this word begins: some words have no length.
+ */
 fun SpeechGap.wordsBefore(words: List<TranscriptWord>): Int =
-    words.indexOfFirst { (it.startMs ?: -1L) >= startMs }.takeIf { it >= 0 } ?: words.size
+    words.indexOfFirst { (it.startMs ?: -1L) > startMs }.takeIf { it >= 0 } ?: words.size
 
 /**
  * Finds speech the recognition left out, for every recognizer the same way: from the audio, the times of

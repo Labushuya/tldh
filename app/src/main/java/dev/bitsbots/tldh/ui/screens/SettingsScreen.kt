@@ -77,7 +77,9 @@ class PhoneInfo(
     val ramGb: Int,
     /** Why something does not run here, or not at the moment. */
     val readNotes: () -> List<String>,
-    val onMeasure: () -> Unit
+    val onMeasure: () -> Unit,
+    /** Takes back that a recognition starts although memory is short. */
+    val onAskAgain: (RecognitionModel) -> Unit
 )
 
 @Composable
@@ -165,7 +167,7 @@ private fun RecognitionSection(
             } else {
                 ModelOptions(
                     models = models,
-                    selected = models.download?.spec ?: models.active,
+                    selected = models.download?.spec ?: models.testing ?: models.active,
                     onSelect = onSelectModel,
                     onCancelDownload = onCancelDownload,
                     statusFor = { spec ->
@@ -233,7 +235,7 @@ private fun RecognitionSection(
 private fun PhoneSection(phone: PhoneInfo, models: ModelUiState) {
     // Read again when the user comes back (other apps closed, phone cooled down) and after a test.
     var notes by remember { mutableStateOf(emptyList<String>()) }
-    LifecycleResumeEffect(models.testing, models.installed) {
+    LifecycleResumeEffect(models.testing, models.installed, models.startsAnyway) {
         notes = phone.readNotes()
         onPauseOrDispose { }
     }
@@ -277,6 +279,19 @@ private fun PhoneSection(phone: PhoneInfo, models: ModelUiState) {
             notes.forEach { note ->
                 GroupDivider()
                 IconRow(icon = TldhIcons.Warning, iconTint = TldhColors.Danger, title = note)
+            }
+            models.installed.filter { it in models.startsAnyway }.forEach { model ->
+                GroupDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 56.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("„${model.qualityLabel}“ startet auch bei wenig Arbeitsspeicher", style = TldhType.Row, modifier = Modifier.weight(1f))
+                    GhostButton(text = "Wieder fragen", onClick = { phone.onAskAgain(model) })
+                }
             }
         }
     }

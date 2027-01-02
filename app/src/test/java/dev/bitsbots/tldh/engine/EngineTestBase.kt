@@ -149,7 +149,7 @@ abstract class EngineTestBase {
             .setActiveNetworkInfo(ShadowNetworkInfo.newInstance(NetworkInfo.DetailedState.CONNECTED, type, 0, true, NetworkInfo.State.CONNECTED))
     }
 
-    /** ok, hold (until [releaseWhisper]), killed, no-output, empty, block-state: see resources/fake-whisper. */
+    /** ok, hold (until [releaseWhisper]), killed, crashed, no-output, empty, block-state: see resources/fake-whisper. */
     protected fun whisper(mode: String) {
         File(lib, "release").delete()
         File(lib, "mode.txt").writeText(mode)

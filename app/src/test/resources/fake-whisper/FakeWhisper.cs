@@ -40,6 +40,7 @@ class FakeWhisper {
       if (mode == "hold") WaitForRelease(dir);
     }
     if (mode == "killed") return 137;
+    if (mode == "crashed") return 139;
     File.WriteAllText(Path.Combine(dir, name + "-ended"), "ended");
     return 0;
   }

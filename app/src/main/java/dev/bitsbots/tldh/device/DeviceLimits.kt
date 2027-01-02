@@ -87,6 +87,9 @@ object DeviceLimits {
     /** Android tells when the phone cools down. In case that gets lost, a waiting run also looks by itself. */
     const val LOOK_AGAIN_MS = 30_000L
 
+    /** A phone that is still hot after this time stays so for another reason (sun, charging, a game): then the user decides. */
+    const val HOT_WAIT_MAX_MS = 15L * 60_000L
+
     // --- Download ---
 
     /** On mobile data or a hotspot, a download from this size on starts only after an explicit yes. */

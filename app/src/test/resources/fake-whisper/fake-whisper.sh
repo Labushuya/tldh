@@ -24,6 +24,7 @@ if [ -n "$pcm" ]; then
     [ "$mode" = "hold" ] && wait_for_release
   done < "$lines"
   [ "$mode" = "killed" ] && exit 137
+  [ "$mode" = "crashed" ] && exit 139
   echo "ended" > "$dir/$name-ended"
   exit 0
 fi

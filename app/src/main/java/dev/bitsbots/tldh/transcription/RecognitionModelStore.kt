@@ -88,11 +88,16 @@ class RecognitionModelStore(
 
     /**
      * Compares the files with their checksums and deletes those that have changed since they were loaded, so
-     * that the next download replaces them. True if there were any. Blocking, reads the whole model.
+     * that the next download replaces them. True if there were any. A file that cannot be read at the moment stays:
+     * nobody knows whether it has changed. Blocking, reads the whole model.
      */
     fun removeDamaged(model: RecognitionModel): Boolean {
-        val damaged = model.files.zip(filesOf(model)).filterNot { (expected, file) ->
-            runCatching { checksum(file) }.getOrNull().equals(expected.sha256, ignoreCase = true)
+        val damaged = model.files.zip(filesOf(model)).filter { (expected, file) ->
+            try {
+                !checksum(file).equals(expected.sha256, ignoreCase = true)
+            } catch (_: IOException) {
+                !file.exists()
+            }
         }
         damaged.forEach { (_, file) -> file.delete() }
         return damaged.isNotEmpty()

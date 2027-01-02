@@ -189,6 +189,9 @@ class SpeechGapsTest {
         assertEquals(listOf(0, 4, 8), listOf(0L, 2_000L, 7_000L).map { SpeechGap(it, it + 1_000).wordsBefore(words) })
         // In the middle of a stretched word, it comes after it.
         assertEquals(1, SpeechGap(1_200, 2_000).wordsBefore(words))
+        // A word without length ends where it begins, and there the gap begins.
+        val point = words(1_000L..2_000) + TranscriptWord("ja", 2_000, 2_000, 0.9f) + words(6_000L..7_000)
+        assertEquals(5, SpeechGap(2_000, 6_000).wordsBefore(point))
     }
 
     @Test

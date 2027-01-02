@@ -233,10 +233,32 @@ class TldhAppTest : EngineTestBase() {
         storedJob(JobStatus.READY)
         inApp {
             awaitText("Gerade ist wenig Arbeitsspeicher frei")
-            listOf("Erneut versuchen", "Trotzdem versuchen", "Andere Erkennung wählen", "Verwerfen").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+            listOf("„Schnell“ laden · 34 MB", "Erneut versuchen", "Trotzdem versuchen", "Verwerfen").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
             compose.onNodeWithText("Technischer Grund", substring = true).assertDoesNotExist()
             compose.onNodeWithText("Trotzdem versuchen").performClick()
             awaitUi { state is TldhUiState.Result }
+            engine.endSession(null)
+
+            // That was the answer for the next ones, too, until it is taken back.
+            openSettings()
+            compose.onNodeWithText("„Ausgewogen“ startet auch bei wenig Arbeitsspeicher").assertExists()
+            compose.onNodeWithText("Wieder fragen").performScrollTo().performClick()
+            compose.onNodeWithText("„Ausgewogen“ startet auch bei wenig Arbeitsspeicher").assertDoesNotExist()
+            awaitText("Für „Ausgewogen“ ist gerade zu wenig Arbeitsspeicher frei.")
+        }
+    }
+
+    @Test
+    fun withTheQuickRecognitionThereALittleMemoryIsEnough() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(WhisperModelCatalog.base)
+        phone(ramGb = 3.6, freeMb = 1_000)
+        killProcess()
+        storedJob(JobStatus.READY)
+        inApp {
+            awaitText("Mit „Schnell“ weitermachen")
+            compose.onNodeWithText("Mit „Schnell“ weitermachen").performClick()
+            awaitUi { (state as? TldhUiState.Result)?.transcription?.engine == "TinyASR" }
         }
     }
 
@@ -305,6 +327,20 @@ class TldhAppTest : EngineTestBase() {
             awaitText("Dein Handy")
             compose.onNode(hasText("Ausgewogen") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
             awaitUi { engine.models.value.active == WhisperModelCatalog.base }
+        }
+    }
+
+    @Test
+    fun aFailedTestOfARecognitionThatIsNotInUseIsNoWarningOnTheStartScreen() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(WhisperModelCatalog.base)
+        killProcess()
+        TestResults(app.getSharedPreferences("tldh_settings", 0)).put(TinyAsrGerman, TestResult(TestOutcome.CRASHED))
+        inApp {
+            awaitText("Ausgewogen · bereit")
+            compose.onNodeWithText("Testsatz", substring = true).assertDoesNotExist()
+            openSettings()
+            compose.onNodeWithText("Test nicht bestanden", substring = true).assertExists()
         }
     }
 

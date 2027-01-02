@@ -43,9 +43,12 @@ object RunCheck {
     /** False if this phone can never run it, whatever is free. */
     fun suits(needs: PhoneNeeds, tier: DeviceTier): Boolean = !needs.fullTier || tier == DeviceTier.FULL
 
-    /** @param insisted the user was told why it does not start and wants it anyway, see [mayInsist]. */
-    fun decide(needs: PhoneNeeds, state: PhoneState, insisted: Boolean = false): RunVerdict = when {
-        state.thermalStatus >= HOT -> RunVerdict.WAIT_UNTIL_COOLER
+    /**
+     * @param insisted the user was told why it does not start and wants it anyway, see [mayInsist].
+     * @param evenIfHot the same for a phone that did not cool down for a long time.
+     */
+    fun decide(needs: PhoneNeeds, state: PhoneState, insisted: Boolean = false, evenIfHot: Boolean = false): RunVerdict = when {
+        state.thermalStatus >= HOT && !evenIfHot -> RunVerdict.WAIT_UNTIL_COOLER
         !hasMemoryFor(needs, state) && !(insisted && needs.triesAnyway) -> RunVerdict.TOO_LITTLE_MEMORY
         needs.asksInPowerSaveMode && state.powerSaveMode && !insisted -> RunVerdict.POWER_SAVE_MODE
         else -> RunVerdict.START
@@ -53,8 +56,8 @@ object RunCheck {
 
     fun mayInsist(needs: PhoneNeeds, verdict: RunVerdict): Boolean = when (verdict) {
         RunVerdict.TOO_LITTLE_MEMORY -> needs.triesAnyway
-        RunVerdict.POWER_SAVE_MODE -> true
-        else -> false
+        RunVerdict.POWER_SAVE_MODE, RunVerdict.WAIT_UNTIL_COOLER -> true
+        RunVerdict.START -> false
     }
 
     private fun hasMemoryFor(needs: PhoneNeeds, state: PhoneState): Boolean {

@@ -77,7 +77,7 @@ When a summary finishes while tl;dh is not visible, it posts a "Zusammenfassung 
 
 While a voice note is recognized, tl;dh notes every 2 seconds whether the display is on, whether the app is visible, which CPU cores the recognition uses and how fast the core clusters clock. It reads only its own process entries in `/proc` and the public cpufreq values, needs no permission and records nothing about other apps. The numbers are shown under "Technische Details" of the result and are deleted with the session; nothing is sent anywhere.
 
-Before each run tl;dh asks Android how much memory is free, how warm the phone is and whether power saving mode is on, to decide whether the recognition may start and with how many threads. These values need no permission, are not stored and are not sent anywhere.
+Before each run tl;dh asks Android how much memory is free, how warm the phone is and whether power saving mode is on, to decide whether the recognition may start and with how many threads. These values need no permission, are not stored and are not sent anywhere. Only your answer "Trotzdem versuchen" to too little memory is kept in the app's settings, per recognition, until you take it back or delete the model.
 
 If battery use is set to "restricted" or notifications are off, the settings and the processing screen say so and link to the system page where it can be changed. tl;dh does not ask for an exemption from battery optimization.
 

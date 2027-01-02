@@ -134,6 +134,17 @@ class RunCheckTest {
         }
     }
 
+    /** Asked after a long time of waiting, see DeviceLimits.HOT_WAIT_MAX_MS. Every other rule still holds. */
+    @Test
+    fun aPhoneThatStaysHotStartsIfTheUserWantsIt() {
+        val hot = phone8.with(6_000, heat = THERMAL_STATUS_SEVERE, powerSave = true)
+        listOf(quick, base, small, accurate).forEach { assertTrue(RunCheck.mayInsist(it, RunVerdict.WAIT_UNTIL_COOLER)) }
+        assertEquals(RunVerdict.START, RunCheck.decide(quick, hot, evenIfHot = true))
+        assertEquals(RunVerdict.POWER_SAVE_MODE, RunCheck.decide(accurate, hot, evenIfHot = true))
+        assertEquals(RunVerdict.TOO_LITTLE_MEMORY, RunCheck.decide(accurate, hot.copy(freeRam = 0), insisted = true, evenIfHot = true))
+        assertEquals(2, RunCheck.threadsWhen(hot.thermalStatus, 3))
+    }
+
     // --- Processor ---
 
     private fun threads(engine: RecognitionEngine, vararg khz: Long) =

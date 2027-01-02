@@ -15,11 +15,13 @@
 - `device/RunCheckTest`: the rules on made-up phones with 3, 4, 6, 8 and 16 GB and with 4, 6 and 8 cores, short of memory, hot, cooling down, in power saving mode.
 - `transcription/SelfTestTest` and `engine/PhoneCheckTest`: the self-test passed, wrong, crashed and too slow, also with a voice note waiting; the real engine on a phone that is short of memory or hot; never two recognizers at once.
 - `androidTest/.../ChildPriorityTest` runs on a device or emulator (workflow "Emulator share smoke test"): a recognizer's process takes over the lower priority and stays in the app's CPU group.
-- `scripts/test-tinyasr.sh <work-dir> <model-dir>` needs only rustup and Python and runs in CI: TinyASR's own tests with the patch, those of `native/tinyasr-cli`, and a real run of the program (built for the computer, not for Android) with the model from `RecognitionModels.kt` on `app/src/main/assets/sentence-de.ulaw`. It must understand every word.
+- `scripts/test-tinyasr.sh <work-dir> <model-dir>` needs only rustup and Python and runs in CI: TinyASR's own tests with the patch, those of `native/tinyasr-cli` (which places get a second try and which of the words found there are kept), and a real run of the program (built for the computer, not for Android) with the model from `RecognitionModels.kt` on `app/src/main/assets/sentence-de.ulaw`. It must understand every word.
 - `scripts/test-cohere.sh <work-dir> <model-dir>` needs CMake, a C++ compiler and Python and runs in CI on an Arm computer: the tests of `native/cohere-cli`, and real runs of each variant that phones get, with the model from `RecognitionModels.kt`: the same sentence, and 32 times in a row (more than two minutes, five pieces), where every word must be there once and at the right time.
 - `transcription/RecognitionModelStoreTest` downloads from an HTTP server inside the test: wrong checksums before and after unpacking, interruption, going on in the middle of a large file, a server that does not support that, a file that changed later, no space, and which model is used after an update. Cancelling is tested while the server stops sending, does not answer and cannot be reached; nothing helps the hanging transfer along, and it must end within 2 seconds.
 - The fake whisper-cli, tinyasr-cli and cohere-cli are one shell script, and on Windows a small program built from `FakeWhisper.cs` with the C# compiler that comes with Windows.
 - `scripts/check-recognizers-in-apk.py <apk>` checks the real `libtinyasr_cli.so` and `libcohere_cli*.so` in an APK (arm64-v8a only, 16 KB pages, no symbols, size); CI runs it on the debug APK and, before publishing, on the release APK.
+- `transcription/LeftoverProcessesTest`: recognizers that outlived the app are ended, in a made-up `/proc`.
+- `updates/GitHubReleaseClientTest` searches for updates on an HTTP server inside the test, with files of a release missing.
 - Everything else covers formats, limits, transcript parsing, analysis, text and updates.
 
 ## Manual smoke test: HONOR Magic V2
@@ -89,8 +91,8 @@ Use `.github/smoke/e2e-audio.ogg` (a synthetic voice, 2:38 min) with "Schnell".
 
 1. New installation: load "Schnell" while a note waits. "Kurzer Test auf deinem Handy" shows for a few seconds, then the note is processed.
 2. Settings → "Dein Handy": the tier and the memory fit the phone. "Tempo mit …" names a time; compare it with a note of several minutes ("in 8 s transkribiert"). Tap "Messen".
-3. Use "Genau", share a note: with little free memory (many apps open) "Gerade ist wenig Arbeitsspeicher frei" comes instead of a slow phone. "Schnell" still runs ("Andere Erkennung wählen"). With a Whisper model there is also "Trotzdem versuchen".
-4. Heat can be simulated: `adb shell cmd thermalservice override-status 3`, share a note: "Dein Handy ist zu warm", also in the notification. `override-status 2`: it starts by itself, "Technische Details" says "weniger, weil das Handy warm war". `cmd thermalservice reset` at the end.
+3. Use "Genau", share a note: with little free memory (many apps open) "Gerade ist wenig Arbeitsspeicher frei" comes instead of a slow phone. "Schnell" still runs ("Andere Erkennung wählen"). With a Whisper model there is also "Trotzdem versuchen", and "Schnell" is offered first. Having tapped it, the next voice note starts without a question; Settings → "Dein Handy" → "Wieder fragen" takes it back.
+4. Heat can be simulated: `adb shell cmd thermalservice override-status 3`, share a note: "Dein Handy ist zu warm", also in the notification. Leave it like that for 15 minutes: "Dein Handy ist noch zu warm" with "Trotzdem versuchen". `override-status 2`: it starts by itself, "Technische Details" says "weniger, weil das Handy warm war". `cmd thermalservice reset` at the end.
 5. "Technische Details" of a note: the recognizer is in the same CPU group as the app and has "nice 5". While a long note runs, scroll in another app: no stutter.
 6. Power saving mode on, share a note: "Schnell" runs as always.
 

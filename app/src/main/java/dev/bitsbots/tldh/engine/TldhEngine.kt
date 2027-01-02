@@ -46,6 +46,7 @@ import dev.bitsbots.tldh.transcription.SpeechRecognizer
 import dev.bitsbots.tldh.transcription.TestOutcome
 import dev.bitsbots.tldh.transcription.TestResult
 import dev.bitsbots.tldh.transcription.TestResults
+import dev.bitsbots.tldh.transcription.TinyAsrGerman
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.TranscriptionStatus
 import dev.bitsbots.tldh.transcription.WhisperDecoding
@@ -69,6 +70,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -86,6 +88,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -98,7 +101,9 @@ data class WorkStatus(
     val text: String,
     /** 0..100, or null while the step has no measurable progress. */
     val progress: Int?,
-    val transcribing: Boolean
+    val transcribing: Boolean,
+    /** Nothing is being done right now: the phone is to cool down. */
+    val waiting: Boolean = false
 )
 
 /**
@@ -146,7 +151,8 @@ class TldhEngine private constructor(private val context: Context) {
             error = null,
             unfinished = modelStore.unfinished(offeredModels),
             tests = testResults.read(offeredModels),
-            unsuitable = suitable.second
+            unsuitable = suitable.second,
+            startsAnyway = offeredModels.filter { prefs.getBoolean(startsAnywayKey(it), false) }.toSet()
         )
     )
     val models: StateFlow<ModelUiState> = _models.asStateFlow()
@@ -190,6 +196,9 @@ class TldhEngine private constructor(private val context: Context) {
     /** Jobs of an earlier run that could not be read at the start. Nothing else is known about them. */
     private var unreadable: List<String> = emptyList()
 
+    /** What the user wants to do without for the open voice note, see [tryAnyway]. */
+    private var insistedOn: Set<RunVerdict> = emptySet()
+
     /** What came in while the job of an earlier run was still being read; that job is then not opened. */
     private var newNoteWaiting = false
     private var cancelWaiting = false
@@ -212,8 +221,9 @@ class TldhEngine private constructor(private val context: Context) {
         // that Android has ended in the meantime. Starting a running service changes nothing.
         if (currentWork() != null) startWorkService()
         val record = activeRecord ?: return
-        // Never in the middle of the work: a running job is checked again on the next return.
-        if (processingJob?.isActive == true) return
+        // Never in the middle of the work: a running job is checked again on the next return. Waiting is no work.
+        val waiting = (_flow.value as? TldhUiState.Processing)?.info?.cooling == true
+        if (processingJob?.isActive == true && !waiting) return
         if (JobRecovery.isExpired(record.createdAtMs, System.currentTimeMillis())) endSession(TOAST_EXPIRED)
     }
 
@@ -321,8 +331,7 @@ class TldhEngine private constructor(private val context: Context) {
         start: JobRecord,
         model: RecognitionModel,
         token: Int,
-        prepareMs: Long?,
-        insisted: Boolean = false
+        prepareMs: Long?
     ): TldhUiState.Result {
         val recognizer = recognizers.getValue(model.engine)
         val pcm = jobStore.pcmFileOf(start.id)
@@ -336,7 +345,7 @@ class TldhEngine private constructor(private val context: Context) {
 
         testJob?.cancel()
         val (ready, threads, run, performance) = recognizing.withLock {
-            val (ready, state) = phoneReady(start, model, token, insisted)
+            val (ready, state) = phoneReady(start, model, token)
             val threads = threadsFor(model.engine, state)
             val (run, performance) = recognize(ready, model, recognizer, pcm, token, threads.count)
             noteSpeed(model, pcm, run, state)
@@ -402,28 +411,55 @@ class TldhEngine private constructor(private val context: Context) {
     }
 
     /**
-     * Looks at the phone right before the run. If it is too hot, this waits until it has cooled down. If it is
-     * short of something else, it throws [PhoneNotReadyException]. Waiting is no attempt: an attempt that is
-     * counted stands for a crash until the run has ended.
+     * Looks at the phone right before the run. If it is too hot, this waits until it has cooled down, for a while.
+     * If that does not happen, or the phone is short of something else, it throws [PhoneNotReadyException]. None of
+     * that is an attempt: an attempt that is counted stands for a crash until the run has ended.
      */
-    private suspend fun phoneReady(counted: JobRecord, model: RecognitionModel, token: Int, insisted: Boolean): Pair<JobRecord, PhoneState> {
+    private suspend fun phoneReady(counted: JobRecord, model: RecognitionModel, token: Int): Pair<JobRecord, PhoneState> {
         var record = counted
         while (true) {
             val state = withContext(Dispatchers.IO) { phone.state() }
-            when (val verdict = RunCheck.decide(model.needs, state, insisted)) {
+            when (val verdict = verdictOn(model, state)) {
                 RunVerdict.START -> return record to state
                 RunVerdict.WAIT_UNTIL_COOLER -> {
                     updateProcessing(token) { it.copy(cooling = true) }
                     // Screen and service have been up for a moment: waiting does not crash the app.
                     delay(WAITING_SETTLED_MS)
                     record = uncountAttempt(record)
-                    phone.awaitNotHot()
+                    if (!awaitCooler(record)) throw PhoneNotReadyException(model, verdict)
                     record = countAttempt(record, model)
                     updateProcessing(token) { it.copy(cooling = false) }
                 }
-                else -> throw PhoneNotReadyException(model, verdict)
+                else -> {
+                    uncountAttempt(record)
+                    throw PhoneNotReadyException(model, verdict)
+                }
             }
         }
+    }
+
+    private fun verdictOn(model: RecognitionModel, state: PhoneState): RunVerdict = RunCheck.decide(
+        model.needs,
+        state,
+        insisted = model in _models.value.startsAnyway || insistedOn.any { it != RunVerdict.WAIT_UNTIL_COOLER },
+        evenIfHot = RunVerdict.WAIT_UNTIL_COOLER in insistedOn
+    )
+
+    /**
+     * False if the phone is still hot after [DeviceLimits.HOT_WAIT_MAX_MS]. A voice note that turns 24 hours old
+     * while it waits is over.
+     */
+    private suspend fun awaitCooler(record: JobRecord): Boolean {
+        val expiresInMs = record.createdAtMs + JobRecovery.MAX_AGE_MS - System.currentTimeMillis()
+        val cooled = withTimeoutOrNull(minOf(DeviceLimits.HOT_WAIT_MAX_MS, expiresInMs)) { phone.awaitNotHot() } != null
+        val tooOld = !cooled && expiresInMs <= DeviceLimits.HOT_WAIT_MAX_MS
+        // The time limit stands still while the phone sleeps, the clock does not.
+        if (tooOld || JobRecovery.isExpired(record.createdAtMs, System.currentTimeMillis())) {
+            // Ends this coroutine, too.
+            endSession(TOAST_EXPIRED)
+            awaitCancellation()
+        }
+        return cooled
     }
 
     private suspend fun uncountAttempt(record: JobRecord): JobRecord {
@@ -598,11 +634,19 @@ class TldhEngine private constructor(private val context: Context) {
      */
     private suspend fun afterFailure(error: Throwable): TldhUiState {
         Log.w(TAG, "Voice note failed: ${error.javaClass.simpleName}")
-        if (error is PhoneNotReadyException) {
-            val record = activeRecord?.let { uncountAttempt(it) }
-            return interrupted(record, RunFailures.describe(error)).copy(mayInsist = RunCheck.mayInsist(error.model.needs, error.verdict))
-        }
         val record = activeRecord
+        if (error is PhoneNotReadyException) {
+            val question = interrupted(record, RunFailures.describe(error))
+                .copy(notReady = error.verdict, mayInsist = RunCheck.mayInsist(error.model.needs, error.verdict))
+            val quickWorks = TinyAsrGerman.let { it in offeredModels && it !in _models.value.failed }
+            return when {
+                // No recognition is easier on a hot phone than waiting.
+                error.verdict == RunVerdict.WAIT_UNTIL_COOLER -> question.copy(triedWith = null)
+                // On a phone with little memory, Whisper would ask for every voice note.
+                error.verdict == RunVerdict.TOO_LITTLE_MEMORY && error.model.engine == RecognitionEngine.WHISPER -> question.copy(quickInstead = quickWorks)
+                else -> question
+            }
+        }
         return when {
             record?.status == JobStatus.DONE -> interrupted(record, RunFailures.RESULT_NOT_SHOWN)
             record != null && record.status != JobStatus.PREPARING ->
@@ -630,17 +674,20 @@ class TldhEngine private constructor(private val context: Context) {
         )
     }
 
+    /** What [record] goes on with: the recognition it was started with, if it is still there. */
+    private fun modelFor(record: JobRecord): RecognitionModel? =
+        _models.value.let { models -> if (record.modelId == null) models.active else models.installed.firstOrNull { it.id == record.modelId } }
+
     /**
      * Transcribes a stored job again, from its working copy and with the model it was started with. If
      * that is gone, the user chooses in the setup.
      */
-    private suspend fun resumeJob(record: JobRecord, insisted: Boolean = false) {
+    private suspend fun resumeJob(record: JobRecord) {
         if (recognizers.isEmpty()) {
             _flow.value = notPossibleHere()
             return
         }
-        val models = _models.value
-        val model = if (record.modelId == null) models.active else models.installed.firstOrNull { it.id == record.modelId }
+        val model = modelFor(record)
         if (model == null) {
             _flow.value = TldhUiState.NeedsModel
             return
@@ -657,7 +704,7 @@ class TldhEngine private constructor(private val context: Context) {
             return
         }
         val token = showProcessing(record.title, record.subtitle)
-        runAndShow(token) { runTranscription(counted, model, token, prepareMs = null, insisted) }
+        runAndShow(token) { runTranscription(counted, model, token, prepareMs = null) }
     }
 
     /** Ends the current voice note: stops work, deletes audio and transcript, back to start. */
@@ -679,6 +726,7 @@ class TldhEngine private constructor(private val context: Context) {
      */
     private fun endActiveJob() {
         unprepared = null
+        insistedOn = emptySet()
         val ended = listOfNotNull(activeRecord?.id) + unreadable
         activeRecord = null
         unreadable = emptyList()
@@ -734,7 +782,11 @@ class TldhEngine private constructor(private val context: Context) {
             // "Abbrechen" in a notification of the earlier run. A finished result is not cancelled.
             cancelWaiting && record.status != JobStatus.DONE -> endSession(TOAST_CANCELLED)
             action == RecoveryAction.ShowResult -> processingJob = scope.launch { openStoredResult(record) }
-            action == RecoveryAction.Resume -> processingJob = scope.launch { resumeJob(record) }
+            action == RecoveryAction.Resume -> {
+                // A recognition that did not pass its test does not start on its own, or it could take the app down again.
+                val failed = modelFor(record)?.let { model -> _models.value.tests[model]?.takeIf { !it.passed }?.let { model to it } }
+                if (failed == null) processingJob = scope.launch { resumeJob(record) } else askAboutFailedTest(record, failed.first, failed.second)
+            }
             else -> _flow.value = interrupted(
                 record,
                 if (record.status == JobStatus.DONE) RunFailures.RESULT_NOT_SHOWN else RunFailures.INTERRUPTED
@@ -784,6 +836,7 @@ class TldhEngine private constructor(private val context: Context) {
         if (_flow.value !is TldhUiState.Interrupted || processingJob?.isActive == true) return
         val pending = unprepared
         val record = activeRecord
+        insistedOn = emptySet()
         when {
             unreadable.isNotEmpty() -> processingJob = scope.launch { restoreOpenJob() }
             pending != null -> process(pending)
@@ -793,12 +846,35 @@ class TldhEngine private constructor(private val context: Context) {
         }
     }
 
-    /** "Trotzdem versuchen": the user knows that the phone is short of something. */
+    /**
+     * "Trotzdem versuchen": the user knows that the phone is short of something. Too little memory is the same with
+     * every voice note on a small phone, so that answer is kept for this recognition.
+     */
     fun tryAnyway() {
         val state = _flow.value
         val record = activeRecord
         if (state !is TldhUiState.Interrupted || !state.mayInsist || record == null || processingJob?.isActive == true) return
-        processingJob = scope.launch { resumeJob(record, insisted = true) }
+        insistedOn = insistedOn + listOfNotNull(state.notReady)
+        if (state.notReady == RunVerdict.TOO_LITTLE_MEMORY) state.triedWith?.let { setStartsAnyway(it, true) }
+        processingJob = scope.launch { resumeJob(record) }
+    }
+
+    /** "Wieder fragen" in the settings. */
+    fun askAboutMemoryAgain(model: RecognitionModel) = setStartsAnyway(model, false)
+
+    private fun setStartsAnyway(model: RecognitionModel, anyway: Boolean) {
+        prefs.edit().apply { if (anyway) putBoolean(startsAnywayKey(model), true) else remove(startsAnywayKey(model)) }.apply()
+        _models.update { it.copy(startsAnyway = if (anyway) it.startsAnyway + model else it.startsAnyway - model) }
+    }
+
+    private fun startsAnywayKey(model: RecognitionModel) = "starts_anyway_${model.id}"
+
+    /** The better way on a phone with little memory: "Schnell", loaded first if it is not there yet. */
+    fun continueWithQuick() {
+        val state = _flow.value
+        if (state !is TldhUiState.Interrupted || !state.quickInstead || processingJob?.isActive == true) return
+        _flow.value = TldhUiState.ChooseRecognition(state, reload = false)
+        if (TinyAsrGerman in _models.value.installed) useInstalledModel(TinyAsrGerman) else downloadModel(TinyAsrGerman)
     }
 
     /** "Andere Erkennung wählen": the voice note stays as it is until one is picked. */
@@ -884,6 +960,7 @@ class TldhEngine private constructor(private val context: Context) {
             models.forEach {
                 modelStore.delete(it)
                 testResults.remove(it)
+                setStartsAnyway(it, false)
             }
             _models.update { it.copy(tests = it.tests - models.toSet()) }
             rereadModels()
@@ -899,9 +976,10 @@ class TldhEngine private constructor(private val context: Context) {
     }
 
     /**
-     * Loads [spec], tests it on this phone and then uses it, also for the voice note that waits for it. If that would
-     * take a lot of mobile data, it asks first ([ModelUiState.meteredQuestion]). Asking once is enough: when the phone
-     * changes the network, the connection ends and so does the download.
+     * Loads [spec], tests it on this phone and then uses it, also for the voice note that waits for it. Until the test
+     * is over, what was in use stays in use: a recognition that takes the app down must not be the one it starts with
+     * next. If loading would take a lot of mobile data, it asks first ([ModelUiState.meteredQuestion]). Asking once is
+     * enough: when the phone changes the network, the connection ends and so does the download.
      */
     fun downloadModel(spec: RecognitionModel, meteredAllowed: Boolean = false) {
         if (_models.value.busy) return
@@ -910,7 +988,8 @@ class TldhEngine private constructor(private val context: Context) {
             _models.update { it.copy(meteredQuestion = MeteredQuestion(spec, bytes), error = null) }
             return
         }
-        val before = _models.value.active
+        // Written down: without a choice of the user, the files that are there decide, and [spec] is about to be one.
+        _models.value.active?.let { modelStore.setActive(it) }
         _models.update { it.copy(download = ModelDownload(spec, 0f), error = null, meteredQuestion = null) }
         startWorkService()
         downloadJob = scope.launch {
@@ -920,12 +999,17 @@ class TldhEngine private constructor(private val context: Context) {
                         _models.update { models -> if (models.download?.spec == spec) models.copy(download = ModelDownload(spec, progress)) else models }
                     }
                 }
-                modelStore.setActive(spec)
                 withContext(Dispatchers.IO) { rereadModels() }
                 // Both at once, so the background service does not see a gap.
                 _models.update { it.copy(download = null, testing = spec) }
                 val result = testModel(spec)
-                if (result == null || result.passed) continueAfterSetup() else afterFailedTest(spec, result, before)
+                if (result == null || result.passed) {
+                    modelStore.setActive(spec)
+                    _models.update { it.copy(active = spec) }
+                    continueAfterSetup()
+                } else {
+                    afterFailedTest(spec, result)
+                }
             } catch (cancelled: CancellationException) {
                 _models.update { it.copy(download = null) }
                 // Cancelled in the last moment, the model can already be complete.
@@ -953,7 +1037,7 @@ class TldhEngine private constructor(private val context: Context) {
     fun phoneNotes(): List<String> {
         val state = phone.state()
         val models = _models.value
-        val verdicts = models.installed.associateWith { RunCheck.decide(it.needs, state) }
+        val verdicts = models.installed.associateWith { RunCheck.decide(it.needs, state, insisted = it in models.startsAnyway) }
         fun names(list: List<RecognitionModel>) = list.joinToString(" und ") { "„${it.qualityLabel}“" }
         return listOfNotNull(
             when {
@@ -984,8 +1068,9 @@ class TldhEngine private constructor(private val context: Context) {
         get() = activeRecord != null && (_flow.value == TldhUiState.NeedsModel || _flow.value is TldhUiState.ChooseRecognition)
 
     /**
-     * Tests [spec] and keeps the result. Null if there is none: the phone is short of something, a voice note
-     * came in between, or one waits and the test would take too long. Then the voice note shows how it does.
+     * Tests [spec] and keeps the result. Null if there is none: the phone is short of something or has run out of
+     * memory, a voice note came in between, or one waits and the test would take too long. Then the voice note shows
+     * how it does.
      */
     private suspend fun testModel(spec: RecognitionModel): TestResult? {
         val earlier = _models.value.tests[spec]
@@ -999,7 +1084,7 @@ class TldhEngine private constructor(private val context: Context) {
                 var result: TestResult? = null
                 try {
                     result = selfTest.run(spec.engine, recognizers.getValue(spec.engine), modelStore.filesOf(spec), threadsFor(spec.engine, state).count, limit)
-                        .takeUnless { it.outcome == TestOutcome.TOO_SLOW && hurry }
+                        ?.takeUnless { it.outcome == TestOutcome.TOO_SLOW && hurry }
                 } finally {
                     // Also when it was cancelled: only the end of the app leaves the note that it has started.
                     if (result == null && earlier != null) testResults.put(spec, earlier)
@@ -1023,20 +1108,22 @@ class TldhEngine private constructor(private val context: Context) {
     }
 
     /** What was in use before stays in use. A waiting voice note stays too, and the user decides. */
-    private suspend fun afterFailedTest(spec: RecognitionModel, result: TestResult, before: RecognitionModel?) {
-        if (before != null && before != spec) {
-            modelStore.setActive(before)
-            withContext(Dispatchers.IO) { rereadModels() }
-        }
+    private suspend fun afterFailedTest(spec: RecognitionModel, result: TestResult) {
         val record = activeRecord
         if (record != null && waitsForRecognition) {
-            val failed = record.copy(modelId = spec.id, attempts = 0)
-            activeRecord = failed
-            _flow.value = interrupted(failed, RunFailures.testFailed(spec, result.outcome))
+            askAboutFailedTest(record.copy(attempts = 0), spec, result)
             if (!uiVisible) WorkNotifications.notifyFinished(context, _flow.value)
         } else {
             _models.update { it.copy(error = RunFailures.testVerdict(spec, result.outcome)) }
         }
+    }
+
+    /** Stored with the recognition it is about, so the question is the same after a restart. */
+    private suspend fun askAboutFailedTest(record: JobRecord, model: RecognitionModel, result: TestResult) {
+        val waiting = record.copy(modelId = model.id)
+        activeRecord = waiting
+        _flow.value = interrupted(waiting, RunFailures.testFailed(model, result.outcome))
+        storeIfPossible(waiting)
     }
 
     /** The user closed the setup and confirmed that the waiting voice note goes with it. */
@@ -1048,6 +1135,7 @@ class TldhEngine private constructor(private val context: Context) {
     private fun continueAfterSetup() {
         val record = activeRecord ?: return
         if (processingJob?.isActive == true) return
+        insistedOn = emptySet()
         val next = when (_flow.value) {
             TldhUiState.NeedsModel -> record.copy(modelId = null)
             // The failures so far were those of another recognition (or of damaged files).
@@ -1069,7 +1157,7 @@ class TldhEngine private constructor(private val context: Context) {
     private fun workStatus(flow: TldhUiState, models: ModelUiState, update: UpdateUiState): WorkStatus? {
         if (flow is TldhUiState.Processing) {
             val info = flow.info
-            if (info.cooling) return WorkStatus("Dein Handy ist zu warm", "Startet von selbst, wenn es abgekühlt ist", null, true)
+            if (info.cooling) return WorkStatus("Dein Handy ist zu warm", "Startet von selbst, wenn es abgekühlt ist", null, true, waiting = true)
             return when (info.stage) {
                 ProcessingStage.Prepare -> WorkStatus("Wird vorbereitet", "Sprachnachricht", null, true)
                 ProcessingStage.Transcribe -> WorkStatus(

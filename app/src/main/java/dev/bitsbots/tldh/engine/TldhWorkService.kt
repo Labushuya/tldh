@@ -25,13 +25,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 /**
  * Keeps tl;dh alive while a voice note is transcribed or a model/update downloads, so the work
  * continues when the user switches apps, rotates the phone or turns the display off. It shows a
- * silent progress notification (Android defers it for short jobs) and holds a partial wake lock;
- * it never keeps the display on. It stops itself as soon as nothing is running.
+ * silent progress notification (Android defers it for short jobs) and holds a partial wake lock, except
+ * while the work waits for the phone to cool down; it never keeps the display on. It stops itself as soon as
+ * nothing is running.
  */
 class TldhWorkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -76,8 +78,10 @@ class TldhWorkService : Service() {
             stop()
             return
         }
+        keepAwake(status)
         goForeground(status)
         if (observer == null) {
+            scope.launch { engine.work.filterNotNull().collect { keepAwake(it) } }
             observer = scope.launch {
                 engine.work.conflate().collect { next ->
                     if (next == null) {
@@ -104,6 +108,13 @@ class TldhWorkService : Service() {
         wakeLock?.takeIf { it.isHeld }?.release()
         wakeLock = null
         super.onDestroy()
+    }
+
+    /** Holds the wake lock while something works. A phone that is to cool down may sleep, it cools faster then. */
+    private fun keepAwake(status: WorkStatus) {
+        val lock = wakeLock ?: return
+        if (status.waiting && lock.isHeld) lock.release()
+        if (!status.waiting && !lock.isHeld) lock.acquire(MAX_WAKE_LOCK_MS)
     }
 
     private fun show(status: WorkStatus) {

@@ -81,6 +81,16 @@ class RecognizerExitException(val exitCode: Int, message: String) : IllegalState
     val killed: Boolean get() = exitCode == 137
 }
 
+/**
+ * Memory ran out: in the app, for starting the recognizer, or so much that Android ended it. That says something about
+ * this moment and nothing about the recognition.
+ */
+fun isMemoryShort(error: Throwable): Boolean = generateSequence(error) { it.cause }.take(8).any { cause ->
+    cause is OutOfMemoryError || (cause is RecognizerExitException && cause.killed) ||
+        // How Java reports that a process could not be started for lack of memory.
+        cause.message.orEmpty().let { "ENOMEM" in it || "Cannot allocate memory" in it }
+}
+
 class RecognizerTimeoutException(message: String) : IllegalStateException(message)
 
 /** A recognizer ended normally, but its result is cut off or unreadable. */
@@ -116,12 +126,12 @@ internal object CliProcess {
      * Ends recognizers that outlived an earlier app process. Normally Android does that; but two of them at the
      * same time must never happen. Call once at the start, before anything runs. Blocking.
      */
-    fun endLeftovers(executables: List<File>) {
+    fun endLeftovers(executables: List<File>, processes: File = File("/proc"), kill: (Int) -> Unit = android.os.Process::killProcess) {
         val paths = executables.map { it.absolutePath }
-        File("/proc").listFiles { file -> file.name.all(Char::isDigit) }.orEmpty().forEach { process ->
+        processes.listFiles { file -> file.name.all(Char::isDigit) }.orEmpty().forEach { process ->
             // An app only sees its own processes here. The arguments are separated by zero bytes.
             val program = runCatching { File(process, "cmdline").readText().substringBefore('\u0000') }.getOrNull()
-            if (program != null && program in paths) android.os.Process.killProcess(process.name.toInt())
+            if (program != null && program in paths) kill(process.name.toInt())
         }
     }
 
