@@ -6,15 +6,19 @@ class StableReleaseSelector(private val sdk: Int = Int.MAX_VALUE) {
 
     fun choose(currentVersion: String, releases: List<GitHubRelease>): UpdateChoice {
         val current = SemVer.parse(currentVersion.substringBefore('-')) ?: return UpdateChoice(null, null)
-        val (fitting, others) = releases
-            .filterNot { it.draft || it.prerelease || it.yanked }
+        val stable = releases.filterNot { it.draft || it.prerelease || it.yanked }
+        val (fitting, others) = stable
             .mapNotNull { release -> updateFrom(release)?.let { release to it } }
             .filter { (_, update) -> update.version > current }
             // Releases from before this was written down install on every Android version the app runs on.
             .partition { (release, _) -> (release.minSdk ?: 0) <= sdk }
         val update = fitting.map { it.second }.maxByOrNull { it.version }
         val newer = others.maxOfOrNull { it.second.version }
-        return UpdateChoice(update, newer?.takeIf { update == null || it > update.version })
+        return UpdateChoice(
+            update,
+            newer?.takeIf { update == null || it > update.version },
+            unclear = update == null && newer == null && stable.any { release -> release.incomplete && SemVer.parse(release.tagName)?.let { it > current } == true }
+        )
     }
 
     private fun updateFrom(release: GitHubRelease): StableUpdate? {

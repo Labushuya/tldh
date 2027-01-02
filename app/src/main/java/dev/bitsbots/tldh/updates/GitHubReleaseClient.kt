@@ -1,5 +1,6 @@
 package dev.bitsbots.tldh.updates
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -18,9 +19,15 @@ internal object ReleaseManifest {
 }
 
 class GitHubReleaseClient(
-    private val repositorySlug: String
+    private val repositorySlug: String,
+    private val open: (String) -> HttpURLConnection = { URL(it).openConnection() as HttpURLConnection }
 ) {
-    /** @param newerThan the installed version; only of newer releases it matters what they need. */
+    /**
+     * Checksums and manifest are loaded for newer releases only. If one of these files cannot be loaded, that concerns
+     * its release and not the whole search.
+     *
+     * @param newerThan the installed version.
+     */
     suspend fun fetchStableReleases(newerThan: String): List<GitHubRelease> = withContext(Dispatchers.IO) {
         require(repositorySlug.contains('/')) { "GitHub Repository ist nicht konfiguriert." }
         val response = getText("https://api.github.com/repos/$repositorySlug/releases?per_page=30")
@@ -35,9 +42,11 @@ class GitHubReleaseClient(
                     .firstOrNull { it.optString("name") == name }
                     ?.optString("browser_download_url")
                     ?.takeIf { it.isNotBlank() }
-                val checksums = urlOf("SHA256SUMS.txt")?.let { parseChecksumFile(getText(it)) }.orEmpty()
                 val newer = isNewer(releaseJson.optString("tag_name"), newerThan)
-                val minSdk = if (newer) urlOf("release-manifest.json")?.let { ReleaseManifest.minSdk(getText(it)) } else null
+                val checksumFile = urlOf("SHA256SUMS.txt").takeIf { newer }
+                val checksumText = checksumFile?.let { getTextOrNull(it) }
+                val checksums = checksumText?.let { parseChecksumFile(it) }.orEmpty()
+                val minSdk = urlOf("release-manifest.json").takeIf { newer }?.let { getTextOrNull(it) }?.let { ReleaseManifest.minSdk(it) }
                 val assets = buildList {
                     for (assetIndex in 0 until assetsJson.length()) {
                         val assetJson = assetsJson.getJSONObject(assetIndex)
@@ -62,7 +71,8 @@ class GitHubReleaseClient(
                         prerelease = releaseJson.optBoolean("prerelease", true),
                         yanked = body.contains("yanked: true", ignoreCase = true) || body.contains("[yanked]", ignoreCase = true),
                         assets = assets,
-                        minSdk = minSdk
+                        minSdk = minSdk,
+                        incomplete = checksumFile != null && checksumText == null
                     )
                 )
             }
@@ -124,13 +134,20 @@ class GitHubReleaseClient(
         }
     }
 
+    private fun getTextOrNull(url: String): String? = try {
+        getText(url)
+    } catch (error: Exception) {
+        Log.w(TAG, "File of a release not loaded: ${error.javaClass.simpleName}")
+        null
+    }
+
     private fun getText(url: String): String {
         val connection = openConnection(url)
         return connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
 
     private fun openConnection(url: String): HttpURLConnection {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val connection = open(url)
         connection.connectTimeout = 12_000
         connection.readTimeout = 120_000
         connection.setRequestProperty("Accept", "application/vnd.github+json")
@@ -158,4 +175,8 @@ class GitHubReleaseClient(
             name to sha.lowercase()
         }
         .toMap()
+
+    private companion object {
+        const val TAG = "GitHubReleaseClient"
+    }
 }
