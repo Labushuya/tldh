@@ -46,9 +46,10 @@ adb shell am start -W -a android.intent.action.SEND -t "audio/ogg" \
   --eu android.intent.extra.STREAM "content://$PKG.fileprovider/updates/e2e-audio.ogg" \
   -n "$PKG/dev.bitsbots.tldh.MainActivity" >/dev/null
 sleep 8;  shot "8 s after share"
+echo "notification dialog: allow -> $(tap_text "Allow")"
+sleep 2
 # Emulators have little memory. Then tl;dh asks before it starts Whisper; go on like a user who wants it anyway.
 case "$(screen_text)" in *"wenig Arbeitsspeicher"*) echo "memory check: start anyway -> $(tap_text "Trotzdem versuchen")"; sleep 4; shot "started anyway" ;; *) echo "memory check: enough" ;; esac
-echo "notification dialog: allow -> $(tap_text "Allow")"
 sleep 4;  shot "processing visible"
 adb shell input keyevent KEYCODE_HOME
 sleep 25; shot "25 s in background"
