@@ -101,7 +101,7 @@ class SecondPassTest : EngineTestBase() {
         assertEquals("Ich komme um 15 Uhr.", result.summary.tldr)
         assertEquals("15 Uhr.", result.checked!!.critical.single().difference.accurate.of(result.transcription.words).joinToString(" ") { it.text })
         // How long it took depends on the computer the test runs on.
-        assertEquals("Geteilt · ${UiText.checkedIn(onDisk().check!!.result!!.elapsedMs)}", result.subtitle)
+        assertEquals("WhatsApp · ${UiText.checkedIn(onDisk().check!!.result!!.elapsedMs)}", result.subtitle)
         assertTrue(result.summary.technicalDetails.toString(), "Vergleich mit „Schnell“: 1 Unterschied, davon 1 bei Zahlen, Zeiten oder Verneinungen" in result.summary.technicalDetails)
         engine.showVersion(accurate = false)
         assertEquals("Ich komme um 5 Uhr.", result.summary.tldr)

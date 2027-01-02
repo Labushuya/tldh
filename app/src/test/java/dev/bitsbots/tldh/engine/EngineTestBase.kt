@@ -246,7 +246,7 @@ abstract class EngineTestBase {
     protected fun voiceNote(name: String = "PTT-20270101-WA0001.opus", open: (File) -> InputStream = { it.inputStream() }): File {
         val file = File(app.cacheDir, "messenger/$name").apply { parentFile!!.mkdirs() }
         file.writeBytes("OggS".toByteArray() + ByteArray(24) + "OpusHead".toByteArray() + ByteArray(4_000) { it.toByte() })
-        val uri = Uri.fromFile(file)
+        val uri = uriOf(file)
         ShadowMediaExtractor.addTrack(
             DataSource.toDataSource(app, uri, null),
             MediaFormat.createAudioFormat("audio/opus", 16_000, 1),
@@ -256,7 +256,10 @@ abstract class EngineTestBase {
         return file
     }
 
-    protected fun share(file: File) = engine.process(PendingAudio(SharedAudio(Uri.fromFile(file), "audio/ogg"), AudioOrigin.SHARE))
+    protected fun share(file: File) = engine.process(PendingAudio(SharedAudio(uriOf(file), "audio/ogg"), AudioOrigin.SHARE))
+
+    /** Ends with the name of the file on Windows, too. [Uri.fromFile] takes a whole path with backslashes for the name. */
+    private fun uriOf(file: File): Uri = Uri.parse("file:///" + file.invariantSeparatorsPath.trimStart('/'))
 
     protected fun startedServices(): Int {
         var count = 0
