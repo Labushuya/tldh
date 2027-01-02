@@ -220,10 +220,13 @@ fun ResultScreen(
 
     /** Plays a place and opens it, to say what is really said there. */
     fun open(wanted: TextPlace, row: String? = null) {
-        // What is typed already is not given up for a touch on another word.
-        if (drafts().of(text.version)?.typed.let { typed -> typed != null && typed != place?.let { text.wordsIn(it) }.orEmpty().joinToString(" ") { it.text } }) return
-        openedRow = row
-        if (place != wanted) places.onOpen(wanted)
+        val typed = drafts().of(text.version)?.typed
+        val before = place?.let { text.wordsIn(it) }.orEmpty().joinToString(" ") { it.text }
+        // What is typed already is not given up for a touch on another word. Listening to that one is fine.
+        if (typed == null || typed == before) {
+            openedRow = row
+            if (place != wanted) places.onOpen(wanted)
+        }
         play(wanted)
     }
 

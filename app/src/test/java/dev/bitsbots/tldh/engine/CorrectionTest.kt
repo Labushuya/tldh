@@ -369,6 +369,21 @@ class CorrectionTest : EngineTestBase() {
         assertEquals("gehe", engine.drafts.value.quick!!.typed)
     }
 
+    @Test
+    fun answeringAQuestionInTheListCostsNothingThatIsTyped() {
+        stored(quick = "Ich Maus gekauft und komme", accurate = "Ich habe ein Haus gekauft und komme", corrections = listOf(Correction(WordRange(1, 2), null, "Haus", null)))
+        awaitChecked()
+        engine.openPlace(place("komme"))
+        engine.type("gehe")
+        engine.answer(result.text.questions.single(), accept = true)
+        awaitText("Ich Haus gekauft und komme")
+        val draft = engine.drafts.value.accurate!!
+        assertEquals("gehe", draft.typed)
+        assertEquals("komme", result.text.wordsIn(draft.place).single().text)
+        engine.correctPlace("gehe")
+        awaitText("Ich Haus gekauft und gehe")
+    }
+
     /** They look something up in another app, and the check ends meanwhile. */
     @Test
     fun whoLeavesInTheMiddleOfTypingComesBackToTheSameText() {

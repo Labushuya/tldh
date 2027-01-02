@@ -1007,6 +1007,8 @@ class TldhEngine private constructor(private val context: Context) {
         val record = activeRecord ?: return
         if (question.correction !in record.corrections) return
         change(if (accept) UiText.ACCEPTED else UiText.DECLINED, text.answer(record.corrections, question, accept))
+        // The list can be answered while something is being typed for another place.
+        if (_drafts.value.of(text.version)?.typed == null) setDraft(null)
     }
 
     /** "Rückgängig" */
@@ -1026,16 +1028,15 @@ class TldhEngine private constructor(private val context: Context) {
         val place = _drafts.value.of(text.version)?.place ?: return
         val (message, corrections) = change(text, record.corrections, place)
         change(message, corrections)
+        // Only now: should the app end in between, what was typed is still there.
+        setDraft(null)
     }
 
     private fun change(message: String, corrections: List<Correction>) {
         val before = (activeRecord ?: return).corrections
-        if (corrections != before) {
-            _change.value = TextChange(message, before)
-            setCorrections(corrections)
-        }
-        // Only now: should the app end in between, what was typed is still there.
-        setDraft(null)
+        if (corrections == before) return
+        _change.value = TextChange(message, before)
+        setCorrections(corrections)
     }
 
     /** Stored at once. The result follows from it off the main thread, and the text on the screen stays until then. */
