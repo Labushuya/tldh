@@ -174,7 +174,7 @@ private fun RecognitionSection(
                             spec in models.failed -> "Test nicht bestanden · ${spec.storageLabel}" to false
                             spec == models.active -> "Aktiv · ${spec.storageLabel}" to true
                             spec in models.installed -> "Geladen · ${spec.storageLabel}" to false
-                            spec in models.unfinished -> "Nicht vollständig geladen · ${megabytes(models.bytesOf(spec))} belegt" to false
+                            spec in models.unfinished -> "Nicht vollständig geladen · ${megabytes(models.bytesOf(spec))} belegt. Antippen lädt weiter." to false
                             else -> "Nicht geladen · ${spec.downloadLabel} Download" to false
                         }
                     }
