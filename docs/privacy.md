@@ -36,7 +36,7 @@ There is no analytics, telemetry, account system or cloud audio processing.
 
 ## Job data (one voice note)
 
-A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, the recognition used, transcript with word times and confidences, the times at which speech was not understood or something may be missing, technical details). If "Genau" has checked the text of "Schnell", `state.json` holds both transcripts and how far the check has come. TinyASR and Cohere Transcribe read the working copy directly and write no files.
+A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, the recognition used, transcript with word times and confidences, the times at which speech was not understood or something may be missing, technical details). If "Genau" has checked the text of "Schnell", `state.json` holds both transcripts and how far the check has come. What you correct is in there, too, next to the recognized words, and while you type a correction, `draft.json` holds it so far. TinyASR and Cohere Transcribe read the working copy directly and write no files.
 
 - The original audio is only read. It is never copied in full to a shared location, never modified and never deleted by tl;dh. This holds for files from a messenger's media folder too; tl;dh has no permission to write there.
 - Nothing is sent anywhere. The job is processed on the device only.
@@ -80,6 +80,8 @@ While a voice note is recognized, tl;dh notes every 2 seconds whether the displa
 Before each run tl;dh asks Android how much memory is free, how warm the phone is and whether power saving mode is on, to decide whether the recognition may start and with how many threads. These values need no permission, are not stored and are not sent anywhere. Only your answer "Trotzdem versuchen" to too little memory is kept in the app's settings, per recognition, until you take it back or delete the model.
 
 The check with "Genau" runs on the phone like everything else, on the same working copy. Comparing both texts happens there too. Nothing about it outlives the voice note: closing it, a new voice note and the 24 hours delete both texts together. The settings only remember whether "Automatisch genau prüfen" is on.
+
+Corrections stay on the phone and are deleted together with the voice note, by the same rules. They are not used to learn anything and never written to the system log. What you type goes through your keyboard app, as everywhere on the phone; tl;dh asks it not to remember the words (`IME_FLAG_NO_PERSONALIZED_LEARNING`), but cannot check that it complies.
 
 If battery use is set to "restricted" or notifications are off, the settings and the processing screen say so and link to the system page where it can be changed. tl;dh does not ask for an exemption from battery optimization.
 
