@@ -442,7 +442,7 @@ class PhoneCheckTest : EngineTestBase() {
     fun aVoiceNoteEndsARunningTestAndThereIsNeverASecondRecognizer() {
         useQuick()
         whisper("hold")
-        engine.measureSpeed()
+        engine.measureSpeed(engine.models.value.active!!)
         await("test") { runs().size == 1 }
         share(voiceNote())
         var most = 0L
@@ -460,7 +460,7 @@ class PhoneCheckTest : EngineTestBase() {
         whisper("hold")
         share(voiceNote())
         await("second voice note") { runs().size == 3 }
-        engine.measureSpeed()
+        engine.measureSpeed(engine.models.value.active!!)
         settle()
         assertNull(engine.models.value.testing)
         assertEquals(3, runs().size)

@@ -46,13 +46,23 @@ enum class StatusTone { Ready, Attention, Busy, Unavailable }
 
 data class RecognitionStatus(val label: String, val tone: StatusTone)
 
-/** Offer of "Schnell" to users who set up another recognition in an earlier version. Nothing loads without a tap. */
-data class QuickOffer(val size: String, val error: String?, val onLoad: () -> Unit, val onDismiss: () -> Unit)
+/** Offer of another recognition, in the words of the start screen. Nothing loads without a tap. */
+data class ModelOffer(
+    val title: String,
+    val text: String,
+    val size: String,
+    val error: String?,
+    val onLoad: () -> Unit,
+    val onDismiss: () -> Unit
+)
 
 @Composable
 fun StartScreen(
     recognition: RecognitionStatus,
-    quickOffer: QuickOffer?,
+    /** "Schnell" for those who set up another recognition in an earlier version. */
+    quickOffer: ModelOffer?,
+    /** "Genau" for those who have "Schnell" and a phone that can do more. Less urgent, so it stands further down. */
+    accurateOffer: ModelOffer?,
     /** A recognition on this phone did not pass its test; says which and how. */
     failedTest: String?,
     toast: String?,
@@ -136,7 +146,7 @@ fun StartScreen(
                     )
                 }
             }
-            quickOffer?.let { QuickOfferGroup(it) }
+            quickOffer?.let { ModelOfferGroup(it) }
             Group {
                 Text(
                     "So geht's",
@@ -151,6 +161,7 @@ fun StartScreen(
                 GroupDivider()
                 IconRow(icon = TldhIcons.AppTile, title = "tl;dh auswählen", modifier = Modifier.padding(bottom = 4.dp))
             }
+            accurateOffer?.let { ModelOfferGroup(it) }
             Column {
                 GroupDivider(inset = 0.dp)
                 Row(
@@ -197,19 +208,14 @@ fun StartScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuickOfferGroup(offer: QuickOffer) {
+private fun ModelOfferGroup(offer: ModelOffer) {
     Group {
         Column(
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text("Neu: Schnell", style = TldhType.BodyStrong, modifier = Modifier.semantics { heading() })
-            Text(
-                "Auch lange Sprachnachrichten sind meist in Sekunden fertig. Nach dem Laden nutzt tl;dh „Schnell“, " +
-                    "zurückwechseln kannst du in den Einstellungen.",
-                style = TldhType.Small,
-                color = TldhColors.TextMuted
-            )
+            Text(offer.title, style = TldhType.BodyStrong, modifier = Modifier.semantics { heading() })
+            Text(offer.text, style = TldhType.Small, color = TldhColors.TextMuted)
             offer.error?.let { Text(it, style = TldhType.Small, color = TldhColors.Danger) }
         }
         FlowRow(

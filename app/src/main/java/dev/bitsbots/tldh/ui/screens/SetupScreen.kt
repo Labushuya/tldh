@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import dev.bitsbots.tldh.engine.RunProblem
 import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.RecognitionModels
+import dev.bitsbots.tldh.transcription.TinyAsrGerman
 import dev.bitsbots.tldh.transcription.downloadLabel
 import dev.bitsbots.tldh.ui.ModelUiState
 import dev.bitsbots.tldh.ui.components.GlassScaffold
@@ -69,7 +70,17 @@ fun SetupScreen(
     // Decided once, so the text does not change while the first download ends. If a model is installed, it is
     // the one this voice note was started with that is missing.
     val why = reason ?: rememberSaveable { if (models.active != null) SetupReason.GONE else SetupReason.FIRST_USE }
-    val choice = if (why == SetupReason.ANOTHER) models.copy(offered = models.offered - setOfNotNull(triedWith)) else models
+    val quickWorks = TinyAsrGerman in models.offered && TinyAsrGerman !in models.failed
+    val choice = models.copy(
+        offered = when {
+            // "Genau" comes later, when something has been read already.
+            why == SetupReason.FIRST_USE && quickWorks -> listOf(TinyAsrGerman)
+            // "Schnell" did not work out: now everything there is can help.
+            why == SetupReason.ANOTHER && triedWith == TinyAsrGerman -> models.offered - TinyAsrGerman
+            why == SetupReason.ANOTHER -> models.choices - setOfNotNull(triedWith)
+            else -> models.choices + listOfNotNull(triedWith?.takeIf { it !in models.choices })
+        }
+    )
     var selectedId by rememberSaveable { mutableStateOf((if (why == SetupReason.DAMAGED) triedWith else choice.suggestion)?.id) }
     val selected = RecognitionModels.byId(selectedId) ?: models.recommended
     val download = models.download

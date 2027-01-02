@@ -8,6 +8,7 @@ ACTION_SEND intent (share)        ACTION_OPEN_DOCUMENT ("Audiodatei öffnen")
 MainActivity (handles the intent once) → TldhEngine (process-wide; state machine
                                           Idle → Processing → Result | NeedsModel | Interrupted ⇄ ChooseRecognition | Error)
   ↓                                        ↘ TldhWorkService (foreground service + wake lock while work runs)
+  ↓                                          Result also has a second pass: SecondPass Running → Stopped | Done
   ↓
 JobStore (job folder in noBackupFilesDir/jobs, atomic state.json, restore on start; JobFileGuard is the only delete path for voice-note data)
   ↓
@@ -44,6 +45,7 @@ Close result → job folder removed (retire, then delete) → Start with confirm
 - From `READY` on, an error leads to `Interrupted` ("Erneut versuchen" / "Andere Erkennung wählen" / "Verwerfen") and keeps the job; `engine/RunFailures.kt` turns the error into a reason and decides whether a failure before `READY` is the file's fault (`Error`, job deleted) or temporary (`Interrupted`).
 - "Andere Erkennung wählen" leads to `ChooseRecognition`: the job stays as it is until a recognition is picked and, if necessary, loaded. Then it runs with that one, and its attempts are counted from the beginning. Closing leads back to the question.
 - Two counters in `state.json` prevent crash loops: `attempts` is stored before an automatic restart changes the screen or starts the service, `resultOpens` before a finished result is shown; the screen resets it once the result was visible. After two failures the user is asked.
+- A finished result can be checked once more with "Genau", see "The second pass". The job stays `DONE` meanwhile.
 - `TldhEngine.onVisible()` (activity `onStart`) deletes an expired job that is not running and starts the work service again if Android refused or ended it.
 - Ending a job renames its folder on the main thread (it must be off the list before anything else happens) and deletes the files on `Dispatchers.IO`.
 - `state.json` holds the id of the model a run was started with (`modelId`, missing in older files). A restart continues with that one; if it was deleted, the setup asks (`NeedsModel`) instead of failing.
@@ -88,6 +90,20 @@ Cohere Transcribe takes at most 35 s at once. transcribe.cpp cuts longer recordi
 - Signs such as € have no time of their own in the model. They get the time between their neighbours (`words.h`), and no word of the text is lost.
 
 Measured on a computer with 49 free German recordings (86 minutes, compressed like voice notes): 13.3 % wrong words, against 13.6 % with the cuts of transcribe.cpp. On the 19 of them that were also given to the other recognitions: 12.4 %, TinyASR 16.0 %, Whisper small 21.1 %. The reference texts are not free of errors either, so only the differences count.
+
+### The second pass
+
+With "Schnell" and "Genau" both ready, a voice note runs twice: TinyASR gives the text to read, then Cohere Transcribe runs on the same working copy. `ModelUiState` decides who takes part: `canCheck` (both loaded, neither failed its test), `checksAfterwards` (also switched on, and Whisper is not in use), `first` and `inUse`. Picking "Genau" itself in the settings turns the switch off: whoever does that wants to read only that.
+
+- **State.** `TldhUiState` stays `Result` the whole time, so the processing screen and its animation never come back. How far the check is has a flow of its own, `TldhEngine.secondPass`. The engine keeps both finished results (`Versions`) and puts one of them into `flow`.
+- **Nobody's text changes while they read.** When the check ends, `uiVisible` decides: on the screen, the accurate text is only offered (`SecondPass.Done`, `showVersion`); in the background it takes the place of the quick one. The line that says so is part of the top bar and keeps its height. `ReadingPlace` (ui/screens/CheckViews.kt) brings the same moment of the recording back to the same height when the text is switched.
+- **One at a time.** The second pass takes the same mutex as every other run and looks at memory, heat and power saving mode again right before it starts. It does not wait for a hot phone: the quick text is there already. Every reason for not running ends in `SecondPass.Stopped`, and "Genauer prüfen" starts it. Power saving mode and heat are then set aside, because the user has read the reason; memory is not.
+- **Crash safety.** `state.json` keeps the quick result as before and adds `check`: its status, its attempts (counted before each run) and, when it is done, the second result. A restart shows the quick text at once and goes on with an open check. After two attempts it stops. The check starts only after the result has been on the screen for a moment, so a crash by showing a result and one in the check are not mixed up. A `check` that cannot be read is dropped and costs nothing but the check.
+- **"Abbrechen"**, in the line or in the notification, ends the second pass and keeps the result. Closing, a new voice note and the 24 hours end everything, as before.
+
+**What counts as a difference** (`analysis/SpokenForm.kt`, `analysis/TextComparison.kt`). Both texts are first turned into what was spoken: no punctuation, no capitals, ß as ss, number words as digits, one form for times, dates and amounts, no "ähm". A short list of words that are only spoken in another way ("hab" and "habe", "grad" and "gerade") counts as the same, too; negations, numbers, times and everything ambiguous are not on it. Then the words are aligned with an edit distance in which words written together or apart cost nothing, and only words said within three seconds of each other can stand for each other. That keeps the matrix a narrow band: 2,000 words take some milliseconds, and it runs on `Dispatchers.Default`. Neighbouring differences become one `Difference`, which keeps the word range on both sides. A later version can take one side over or let the user correct it; nothing does that yet.
+
+**Marks** in the accurate text: clear (wavy, tinted) if "Genau" was less than 70 % sure and "Schnell" understood something else; quiet (dots only) if one of the two holds. Differences about numbers, times, dates, amounts and negations are always clear and are listed first under "Stellen prüfen", before speech that was not understood.
 
 ### Speech without words
 

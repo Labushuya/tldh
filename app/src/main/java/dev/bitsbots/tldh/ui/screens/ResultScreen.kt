@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.Icon
@@ -48,12 +49,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
@@ -63,9 +68,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.bitsbots.tldh.analysis.CriticalFinding
+import dev.bitsbots.tldh.analysis.Difference
 import dev.bitsbots.tldh.analysis.NoteFormatter
 import dev.bitsbots.tldh.analysis.ReplySuggestions
 import dev.bitsbots.tldh.analysis.ReplyTone
+import dev.bitsbots.tldh.analysis.WordMark
 import dev.bitsbots.tldh.audio.SnippetPlayer
 import dev.bitsbots.tldh.summarization.AudioSummary
 import dev.bitsbots.tldh.transcription.ConfidenceLevel
@@ -73,6 +80,8 @@ import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.wordsBefore
+import dev.bitsbots.tldh.ui.CheckedText
+import dev.bitsbots.tldh.ui.SecondPass
 import dev.bitsbots.tldh.ui.TldhUiState
 import dev.bitsbots.tldh.ui.UiText
 import dev.bitsbots.tldh.ui.components.GhostButton
@@ -109,6 +118,9 @@ import kotlinx.coroutines.launch
 
 private data class PlayingSnippet(val key: String, val label: String)
 
+/** A difference the user has tapped. It stays on the screen after the snippet: a word is over before one has read this. */
+private data class OpenedDifference(val key: String, val title: String, val text: String, val difference: Difference)
+
 private const val MAX_CHECKS_SHOWN = 6
 private const val COLLAPSED_WORDS = 60
 
@@ -117,9 +129,15 @@ private const val WORD_CONTEXT_MS = 600L
 private const val POSSIBLE_GAP_SIGN = "…?"
 private const val NO_PLAYBACK = "Anhören geht nicht: Die Audiokopie fehlt oder ist beschädigt."
 
+/**
+ * @param secondPass gives null if "Genau" has nothing to do with this result. Asked only where it is shown, so that
+ * not every percent builds the whole screen again.
+ */
 @Composable
 fun ResultScreen(
     result: TldhUiState.Result,
+    secondPass: () -> SecondPass?,
+    check: CheckActions,
     markUncertain: Boolean,
     tone: ReplyTone,
     onToneChange: (ReplyTone) -> Unit,
@@ -143,6 +161,11 @@ fun ResultScreen(
     val summary = result.summary
     val transcription = result.transcription
     val canPlay = transcription.pcmFile != null
+    val checked = result.checked
+    var opened by remember { mutableStateOf<OpenedDifference?>(null) }
+    val scroll = rememberScrollState()
+    val place = remember { ReadingPlace() }
+    place.Keep(version = checked != null, scroll = scroll)
 
     fun stop() {
         playJob?.cancel()
@@ -158,6 +181,7 @@ fun ResultScreen(
         val pcm = transcription.pcmFile ?: return
         playJob?.cancel()
         playing = null
+        if (opened?.key != key) opened = null
         playJob = scope.launch {
             try {
                 player.play(pcm, transcription.sampleRate, startMs, endMs, contextMs) { playing = PlayingSnippet(key, label) }
@@ -183,6 +207,32 @@ fun ResultScreen(
     /** So short that it says little without the words around it. */
     fun playPossibleGap(gap: SpeechGap) = play(gapKey(gap), UiText.timestamp(gap.startMs), gap.startMs, gap.endMs, WORD_CONTEXT_MS)
 
+    fun playDifference(difference: Difference) {
+        val quickWords = checked?.quickWords ?: return
+        val span = difference.span(quickWords, transcription.words)
+        play(differenceKey(difference), UiText.timestamp(span?.startMs ?: 0), span?.startMs ?: return, span.endMs, WORD_CONTEXT_MS)
+    }
+
+    /** Plays the place and says what "Schnell" understood there. */
+    fun open(difference: Difference) {
+        val quickWords = checked?.quickWords ?: return
+        opened = OpenedDifference(
+            key = differenceKey(difference),
+            title = UiText.understood(difference.accurate.of(transcription.words)),
+            text = UiText.otherUnderstood(difference.quick.of(quickWords)),
+            difference = difference
+        )
+        if (playing?.key != differenceKey(difference)) playDifference(difference)
+    }
+
+    // What plays or is open belongs to the text that was on the screen before.
+    DisposableEffect(checked) {
+        onDispose {
+            stop()
+            opened = null
+        }
+    }
+
     fun copy(key: String, text: String) {
         context.copyToClipboard(text)
         copied = key
@@ -190,28 +240,39 @@ fun ResultScreen(
 
     GlassScaffold(
         glass = glass,
+        scrollState = scroll,
         topBar = {
-            ScreenTitleBar(
-                icon = TldhIcons.Close,
-                iconDescription = "Schließen und Session löschen",
-                title = result.title,
-                subtitle = result.subtitle,
-                onIcon = onClose
-            ) {
-                RoundIconButton(
-                    icon = if (copied == "all") TldhIcons.Check else TldhIcons.Copy,
-                    contentDescription = if (copied == "all") "Alles kopiert" else "Alles kopieren",
-                    onClick = { copy("all", formatSummary(summary, transcription)) },
-                    tint = if (copied == "all") TldhColors.Success else TldhColors.TextMuted,
-                    iconSize = 22.dp
-                )
+            Column(Modifier.onGloballyPositioned { place.bar = it }) {
+                ScreenTitleBar(
+                    icon = TldhIcons.Close,
+                    iconDescription = "Schließen und Session löschen",
+                    title = result.title,
+                    subtitle = result.subtitle,
+                    onIcon = onClose
+                ) {
+                    RoundIconButton(
+                        icon = if (copied == "all") TldhIcons.Check else TldhIcons.Copy,
+                        contentDescription = if (copied == "all") "Alles kopiert" else "Alles kopieren",
+                        onClick = { copy("all", formatSummary(result)) },
+                        tint = if (copied == "all") TldhColors.Success else TldhColors.TextMuted,
+                        iconSize = 22.dp
+                    )
+                }
+                secondPass()?.let { CheckLine(it, accurateShown = checked != null, check) }
             }
         },
         overlay = {
             SnippetPane(
                 playing = playing,
+                opened = opened,
+                canPlay = canPlay,
                 glass = glass,
                 onStop = { stop() },
+                onReplay = { opened?.let { playDifference(it.difference) } },
+                onClose = {
+                    stop()
+                    opened = null
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.navigationBars)
@@ -223,18 +284,22 @@ fun ResultScreen(
             modifier = Modifier.padding(top = 20.dp),
             verticalArrangement = Arrangement.spacedBy(32.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Column(Modifier.onGloballyPositioned { place.section("summary", it) }, verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 if (transcription.muchMissing) MissingHint(transcription)
-                TldrSection(summary, markUncertain)
+                TldrSection(result, markUncertain)
             }
             if (transcription.words.isNotEmpty() || transcription.gaps.isNotEmpty()) {
                 ChecksSection(
-                    checks = summary.checks,
+                    checks = remember(result) { checksBesides(result) },
                     gaps = transcription.gaps,
+                    checked = checked,
+                    words = transcription.words,
                     canPlay = canPlay,
                     playingKey = playing?.key,
                     onPlay = { check -> playWord("check-${check.wordIndex}", check.word) },
-                    onPlayGap = ::playGap
+                    onPlayGap = ::playGap,
+                    onPlayDifference = ::playDifference,
+                    modifier = Modifier.onGloballyPositioned { place.section("checks", it) }
                 )
             }
             KeyPointsSection(summary)
@@ -245,19 +310,24 @@ fun ResultScreen(
                     tone = tone,
                     onToneChange = onToneChange,
                     copied = copied,
-                    onCopy = { key, text -> copy(key, text) }
+                    onCopy = { key, text -> copy(key, text) },
+                    modifier = Modifier.onGloballyPositioned { place.section("replies", it) }
                 )
             }
             summary.transcript?.let { transcript ->
                 TranscriptSection(
                     transcript = transcript,
                     transcription = transcription,
+                    checked = checked,
+                    place = place,
                     markUncertain = markUncertain,
                     canPlay = canPlay,
                     playingKey = playing?.key,
                     onWordTap = { index, word -> playWord("word-$index", word) },
+                    onDifferenceTap = ::open,
                     onPlayGap = ::playGap,
-                    onPlayPossibleGap = ::playPossibleGap
+                    onPlayPossibleGap = ::playPossibleGap,
+                    modifier = Modifier.onGloballyPositioned { place.section("transcript", it) }
                 )
             }
         }
@@ -310,14 +380,22 @@ private fun MissingHint(transcription: TranscriptionOutcome) {
     }
 }
 
+/** Unsure words that are not already part of a difference listed above them. */
+private fun checksBesides(result: TldhUiState.Result): List<CriticalFinding> =
+    result.summary.checks.filter { check -> result.checked?.critical.orEmpty().none { check.wordIndex in it.difference.accurate } }
+
 @Composable
-private fun TldrSection(summary: AudioSummary, markUncertain: Boolean) {
+private fun TldrSection(result: TldhUiState.Result, markUncertain: Boolean) {
+    val summary = result.summary
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Kurz gesagt", style = TldhType.Small, color = TldhColors.TextMuted, modifier = Modifier.semantics { heading() })
         val spans = if (markUncertain) {
+            val differences = result.checked?.critical.orEmpty().flatMap { finding ->
+                finding.difference.accurate.of(result.transcription.words).map { Triple(finding.sentence, it.text, true) }
+            }
             UiText.marksIn(
                 summary.tldr,
-                summary.checks.map { Triple(it.sentence, it.word.text, it.word.confidence == ConfidenceLevel.SEHR_UNSICHER) }
+                differences + summary.checks.map { Triple(it.sentence, it.word.text, it.word.confidence == ConfidenceLevel.SEHR_UNSICHER) }
             )
         } else {
             emptyList()
@@ -329,22 +407,27 @@ private fun TldrSection(summary: AudioSummary, markUncertain: Boolean) {
 }
 
 /**
- * What to check by ear, each with a button to hear that moment: first speech without any text, then
- * meaning-critical words (negations, times, numbers, conditions, modal verbs) that were recognized with low
- * confidence, the most important ones first.
+ * What to check by ear, each with a button to hear that moment: first numbers, times and negations "Schnell" and
+ * "Genau" disagree about, then speech without any text, then meaning-critical words (negations, times, numbers,
+ * conditions, modal verbs) that were recognized with low confidence, the most important ones first.
  */
 @Composable
 private fun ChecksSection(
     checks: List<CriticalFinding>,
     gaps: List<SpeechGap>,
+    checked: CheckedText?,
+    words: List<TranscriptWord>,
     canPlay: Boolean,
     playingKey: String?,
     onPlay: (CriticalFinding) -> Unit,
-    onPlayGap: (SpeechGap) -> Unit
+    onPlayGap: (SpeechGap) -> Unit,
+    onPlayDifference: (Difference) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var showAll by rememberSaveable { mutableStateOf(false) }
-    val count = gaps.size + checks.size
-    Group {
+    val differences = checked?.critical.orEmpty()
+    val count = gaps.size + differences.size + checks.size
+    Group(modifier) {
         if (count == 0) {
             IconRow(
                 icon = TldhIcons.Check,
@@ -367,6 +450,7 @@ private fun ChecksSection(
                         modifier = Modifier.semantics { heading() }
                     )
                     val reason = when {
+                        differences.isNotEmpty() -> "Hier sind sich „Genau“ und „Schnell“ nicht einig, oder etwas ist unsicher oder fehlt."
                         gaps.isEmpty() -> "Diese Wörter können die Aussage ändern und sind unsicher erkannt."
                         checks.isEmpty() -> "Hier wird gesprochen, aber der Text fehlt."
                         else -> "Hier fehlt Text, oder ein wichtiges Wort ist unsicher erkannt."
@@ -376,11 +460,22 @@ private fun ChecksSection(
                 }
             }
             val shown = if (showAll) count else MAX_CHECKS_SHOWN
-            gaps.take(shown).forEach { gap ->
+            differences.take(shown).forEach { finding ->
+                GroupDivider(inset = 20.dp)
+                DifferenceRow(
+                    finding,
+                    words,
+                    checked?.quickWords.orEmpty(),
+                    canPlay,
+                    playing = playingKey == differenceKey(finding.difference),
+                    onPlay = { onPlayDifference(finding.difference) }
+                )
+            }
+            gaps.take((shown - differences.size).coerceAtLeast(0)).forEach { gap ->
                 GroupDivider(inset = 20.dp)
                 GapCheckRow(gap, canPlay, playing = playingKey == gapKey(gap), onPlay = { onPlayGap(gap) })
             }
-            checks.take((shown - gaps.size).coerceAtLeast(0)).forEach { check ->
+            checks.take((shown - gaps.size - differences.size).coerceAtLeast(0)).forEach { check ->
                 GroupDivider(inset = 20.dp)
                 CheckRow(check, canPlay, playing = playingKey == "check-${check.wordIndex}", onPlay = { onPlay(check) })
             }
@@ -448,7 +543,7 @@ private fun CheckRow(check: CriticalFinding, canPlay: Boolean, playing: Boolean,
 }
 
 @Composable
-private fun PlayButton(time: String, playing: Boolean, onClick: () -> Unit) {
+internal fun PlayButton(time: String, playing: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val scale = rememberPressScale(interaction)
     val background by animateColorAsState(
@@ -525,9 +620,10 @@ private fun RepliesSection(
     tone: ReplyTone,
     onToneChange: (ReplyTone) -> Unit,
     copied: String?,
-    onCopy: (String, String) -> Unit
+    onCopy: (String, String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Group {
+    Group(modifier) {
         Column(
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -621,19 +717,23 @@ private fun ReplyButton(text: String, copied: Boolean, onClick: () -> Unit) {
 private fun TranscriptSection(
     transcript: String,
     transcription: TranscriptionOutcome,
+    checked: CheckedText?,
+    place: ReadingPlace,
     markUncertain: Boolean,
     canPlay: Boolean,
     playingKey: String?,
     onWordTap: (Int, TranscriptWord) -> Unit,
+    onDifferenceTap: (Difference) -> Unit,
     onPlayGap: (SpeechGap) -> Unit,
-    onPlayPossibleGap: (SpeechGap) -> Unit
+    onPlayPossibleGap: (SpeechGap) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val words = transcription.words
     val collapsible = if (words.isNotEmpty()) words.size > COLLAPSED_WORDS else transcript.length > 240
     val reduced = LocalReducedMotion.current
     val rotation by animateFloatAsState(if (expanded) 180f else 0f, tween(200, easing = TldhMotion.Enter), label = "chevron")
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -654,17 +754,43 @@ private fun TranscriptSection(
         val showAll = expanded || !collapsible
         val sizeModifier = if (reduced) Modifier else Modifier.animateContentSize(tween(TldhMotion.MOVE_MS, easing = TldhMotion.Enter))
         // Built once per transcript/state, not on every recomposition of the result screen.
-        val blocks = remember(transcript, words, transcription.gaps, transcription.possibleGaps, markUncertain, showAll) {
-            renderTranscript(transcript, words, transcription.gaps, transcription.possibleGaps, markUncertain, showAll)
+        val onlyQuick = remember(checked, markUncertain) { checked?.comparison?.differences.orEmpty().filter { markUncertain && it.accurate.isEmpty } }
+        // Where "Schnell" heard something that is not in this text, that says more than a mark for a possible gap.
+        val possibleGaps = remember(transcription.possibleGaps, onlyQuick) {
+            transcription.possibleGaps.filter { gap -> onlyQuick.none { it.accurate.from == gap.wordsBefore(words) } }
+        }
+        val blocks = remember(transcript, words, transcription.gaps, possibleGaps, checked, markUncertain, showAll) {
+            place.newTranscript(words)
+            renderTranscript(transcript, words, transcription.gaps, possibleGaps, onlyQuick, checked, markUncertain, showAll)
         }
         val currentPlaying by rememberUpdatedState(playingKey)
         val currentOnPlay by rememberUpdatedState(onPlayPossibleGap)
-        val possibleGapMarks = remember(transcription.possibleGaps, canPlay) {
-            transcription.possibleGaps.associate { gap ->
-                gapKey(gap) to InlineTextContent(Placeholder(36.sp, 24.sp, PlaceholderVerticalAlign.TextCenter)) {
-                    PossibleGapMark(gap, canPlay, playing = currentPlaying == gapKey(gap), onPlay = { currentOnPlay(gap) })
+        val currentOnDifference by rememberUpdatedState(onDifferenceTap)
+        val inlineMarks = remember(possibleGaps, onlyQuick, canPlay) {
+            fun inline(content: @Composable () -> Unit) = InlineTextContent(Placeholder(36.sp, 24.sp, PlaceholderVerticalAlign.TextCenter)) { content() }
+            possibleGaps.associate { gap ->
+                gapKey(gap) to inline {
+                    MaybeMissingMark(
+                        "Hier könnte etwas fehlen, bei ${UiText.timestamp(gap.startMs)}",
+                        strong = false,
+                        playing = currentPlaying == gapKey(gap),
+                        onTap = { currentOnPlay(gap) }.takeIf { canPlay }
+                    )
+                }
+            } + onlyQuick.associate { difference ->
+                differenceKey(difference) to inline {
+                    MaybeMissingMark(
+                        "Hier könnte etwas fehlen. ${UiText.otherUnderstood(difference.quick.of(checked?.quickWords.orEmpty()))}",
+                        strong = difference.critical,
+                        playing = currentPlaying == differenceKey(difference),
+                        onTap = { currentOnDifference(difference) }
+                    )
                 }
             }
+        }
+        fun tapped(index: Int) {
+            val difference = checked?.comparison?.at(index)
+            if (difference != null) onDifferenceTap(difference) else words.getOrNull(index)?.takeIf { canPlay }?.let { onWordTap(index, it) }
         }
         Column(
             // animateContentSize clips; the underline of the last line needs a little room below the text.
@@ -678,29 +804,44 @@ private fun TranscriptSection(
                         text = block.text,
                         marks = block.marks,
                         style = TldhType.Transcript,
+                        modifier = Modifier.onGloballyPositioned { place.block(block.firstWord, block.starts, coordinates = it) },
                         maxLines = if (showAll || words.isNotEmpty()) Int.MAX_VALUE else 4,
-                        inlineContent = possibleGapMarks,
-                        onMarkTap = if (canPlay) { mark -> words.getOrNull(mark.tag)?.let { onWordTap(mark.tag, it) } } else null
+                        inlineContent = inlineMarks,
+                        onLayout = { place.block(block.firstWord, block.starts, layout = it) },
+                        onMarkTap = if (canPlay || checked != null) { mark -> tapped(mark.tag) } else null
                     )
                 }
             }
         }
-        val showsUncertain = markUncertain && remember(words) { words.any { it.confidence != ConfidenceLevel.SICHER } }
-        val showsPossibleGaps = words.isNotEmpty() && transcription.possibleGaps.isNotEmpty()
+        val showsUncertain = markUncertain && remember(words, checked) {
+            checked?.comparison?.marks?.isNotEmpty() ?: words.any { it.confidence != ConfidenceLevel.SICHER }
+        }
+        val showsPossibleGaps = words.isNotEmpty() && inlineMarks.isNotEmpty()
         if (showsUncertain || showsPossibleGaps) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (showsUncertain) {
+                if (showsUncertain && checked == null) {
                     LegendItem(word = "gepunktet", meaning = "unsicher", style = MarkStyle.Dotted)
                     LegendItem(word = "wellig", meaning = "sehr unsicher", style = MarkStyle.Wavy)
                 }
+                if (showsUncertain && checked != null) {
+                    LegendItem(word = "wellig", meaning = "bitte prüfen", style = MarkStyle.Wavy)
+                    LegendItem(word = "gepunktet", meaning = "unsicher oder von „Schnell“ anders verstanden", style = MarkStyle.Faint)
+                }
                 if (showsPossibleGaps) Text("$POSSIBLE_GAP_SIGN hier könnte etwas fehlen", style = TldhType.Caption, color = TldhColors.TextMuted)
-                Text(if (canPlay) "Antippen spielt die Stelle ab" else NO_PLAYBACK, style = TldhType.Caption, color = TldhColors.TextMuted)
+                val tap = when {
+                    !canPlay -> NO_PLAYBACK
+                    checked == null -> "Antippen spielt die Stelle ab"
+                    else -> "Antippen spielt die Stelle ab und zeigt, was „Schnell“ verstanden hat"
+                }
+                Text(tap, style = TldhType.Caption, color = TldhColors.TextMuted)
             }
         } else if (words.isNotEmpty() && markUncertain && transcription.gaps.isEmpty()) {
-            Text("Alle Wörter wurden sicher erkannt.", style = TldhType.Caption, color = TldhColors.TextMuted)
+            Text(
+                if (checked == null) "Alle Wörter wurden sicher erkannt." else "„Genau“ war sich überall sicher, und „Schnell“ hat dasselbe verstanden.",
+                style = TldhType.Caption, color = TldhColors.TextMuted)
         }
         if (transcription.mayOmitWords) {
             Text("Bei „Schnell“ können einzelne Wörter fehlen.", style = TldhType.Caption, color = TldhColors.TextMuted)
@@ -708,11 +849,14 @@ private fun TranscriptSection(
     }
 }
 
-/** Small mark in the line where something may be missing. Tapping plays that moment; a screen reader says what it means. */
+/**
+ * Small mark in the line where something may be missing. Tapping plays that moment; a screen reader says what it
+ * means. [strong] if it is about a number, a time or a negation.
+ */
 @Composable
-private fun PossibleGapMark(gap: SpeechGap, canPlay: Boolean, playing: Boolean, onPlay: () -> Unit) {
-    val click = if (canPlay) {
-        Modifier.clickable(role = Role.Button, onClickLabel = if (playing) "Wiedergabe stoppen" else "Stelle abspielen", onClick = onPlay)
+private fun MaybeMissingMark(description: String, strong: Boolean, playing: Boolean, onTap: (() -> Unit)?) {
+    val click = if (onTap != null) {
+        Modifier.clickable(role = Role.Button, onClickLabel = if (playing) "Wiedergabe stoppen" else "Stelle abspielen", onClick = onTap)
     } else {
         Modifier
     }
@@ -721,12 +865,17 @@ private fun PossibleGapMark(gap: SpeechGap, canPlay: Boolean, playing: Boolean, 
             .fillMaxSize()
             .padding(horizontal = 2.dp)
             .clip(TldhShapes.Pill)
-            .border(1.dp, TldhColors.Muted, TldhShapes.Pill)
+            .background(if (strong) TldhColors.Danger.copy(alpha = 0.18f) else Color.Transparent)
+            .border(1.dp, if (strong) TldhColors.Danger else TldhColors.Muted, TldhShapes.Pill)
             .then(click)
-            .clearAndSetSemantics { contentDescription = "Hier könnte etwas fehlen, bei ${UiText.timestamp(gap.startMs)}" },
+            .clearAndSetSemantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
-        if (playing) EqualizerBars(color = TldhColors.Text, height = 10.dp) else Text(POSSIBLE_GAP_SIGN, style = TldhType.Micro, color = TldhColors.TextMuted)
+        if (playing) {
+            EqualizerBars(color = TldhColors.Text, height = 10.dp)
+        } else {
+            Text(POSSIBLE_GAP_SIGN, style = TldhType.Micro, color = if (strong) TldhColors.Text else TldhColors.TextMuted)
+        }
     }
 }
 
@@ -763,7 +912,13 @@ private fun gapKey(gap: SpeechGap): String = "gap-${gap.startMs}"
 
 private sealed interface TranscriptBlock {
     /** Plain text plus marks: MarkedText draws tint and underline for uncertain words and handles taps. */
-    class Words(val text: AnnotatedString, val marks: List<TextMark>) : TranscriptBlock
+    class Words(
+        val text: AnnotatedString,
+        val marks: List<TextMark>,
+        val firstWord: Int = 0,
+        /** Where each of its words begins in [text]. */
+        val starts: IntArray = IntArray(0)
+    ) : TranscriptBlock
     class Gap(val gap: SpeechGap) : TranscriptBlock
 }
 
@@ -773,37 +928,56 @@ private fun renderTranscript(
     words: List<TranscriptWord>,
     gaps: List<SpeechGap>,
     possibleGaps: List<SpeechGap>,
+    onlyQuick: List<Difference>,
+    checked: CheckedText?,
     markUncertain: Boolean,
     showAll: Boolean
 ): List<TranscriptBlock> {
     if (words.isEmpty()) return listOf(TranscriptBlock.Words(AnnotatedString(transcript), emptyList()))
     val end = if (showAll) words.size else minOf(words.size, COLLAPSED_WORDS)
-    val possible = possibleGaps.groupBy { it.wordsBefore(words) }
+    // Inline marks by the word they stand in front of: their id and what is read aloud in the flow of the text.
+    val inline = (
+        possibleGaps.map { it.wordsBefore(words) to (gapKey(it) to "[hier könnte etwas fehlen]") } +
+            onlyQuick.map { it.accurate.from to (differenceKey(it) to "[hier könnte etwas fehlen]") }
+        ).groupBy({ it.first }, { it.second })
+
+    fun styleOf(index: Int): MarkStyle? = when {
+        !markUncertain -> null
+        checked == null -> markStyle(words[index].confidence)
+        else -> when (checked.comparison.marks[index]) {
+            WordMark.CLEAR -> MarkStyle.Wavy
+            WordMark.SUBTLE -> MarkStyle.Faint
+            null -> null
+        }
+    }
     val blocks = mutableListOf<TranscriptBlock>()
     var next = 0
 
     fun addWordsUpTo(index: Int) {
-        val atTheEnd = possible[index].orEmpty().takeIf { index == words.size }.orEmpty()
+        val atTheEnd = inline[index].orEmpty().takeIf { index == words.size }.orEmpty()
         if (index <= next && atTheEnd.isEmpty()) return
         val marks = ArrayList<TextMark>()
+        val first = next
+        val starts = IntArray((index - next).coerceAtLeast(0))
         val text = buildAnnotatedString {
-            fun appendPossible(gaps: List<SpeechGap>) = gaps.forEach { gap ->
+            fun appendInline(marks: List<Pair<String, String>>) = marks.forEach { (id, spoken) ->
                 if (length > 0) append(' ')
-                // Read aloud in the flow of the text; on screen, PossibleGapMark takes its place.
-                appendInlineContent(gapKey(gap), "[hier könnte etwas fehlen]")
+                // On screen, MaybeMissingMark takes its place.
+                appendInlineContent(id, spoken)
             }
             for (i in next until index) {
-                appendPossible(possible[i].orEmpty())
+                appendInline(inline[i].orEmpty())
                 if (length > 0) append(' ')
-                val style = if (markUncertain) markStyle(words[i].confidence) else null
+                val style = styleOf(i)
                 val start = length
+                starts[i - first] = start
                 append(words[i].text)
                 if (style != null) marks += TextMark(start, length, style, tag = i)
             }
-            appendPossible(atTheEnd)
+            appendInline(atTheEnd)
             if (index == end && end < words.size) append(" …")
         }
-        blocks += TranscriptBlock.Words(text, marks)
+        blocks += TranscriptBlock.Words(text, marks, first, starts)
         next = index
     }
 
@@ -825,20 +999,64 @@ private fun LegendItem(word: String, meaning: String, style: MarkStyle) {
     MarkedText(text = text, marks = listOf(TextMark(0, word.length, style)), style = TldhType.Caption, color = TldhColors.TextMuted)
 }
 
-/** Floating glass pane while a snippet plays, with a stop button. */
+/**
+ * Floating glass pane while a snippet plays, with a stop button. For a difference it also says what "Schnell"
+ * understood, and stays until it is closed.
+ */
 @Composable
-private fun SnippetPane(playing: PlayingSnippet?, glass: GlassState, onStop: () -> Unit, modifier: Modifier = Modifier) {
+private fun SnippetPane(
+    playing: PlayingSnippet?,
+    opened: OpenedDifference?,
+    canPlay: Boolean,
+    glass: GlassState,
+    onStop: () -> Unit,
+    onReplay: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     var last by remember { mutableStateOf<PlayingSnippet?>(null) }
-    LaunchedEffect(playing) { if (playing != null) last = playing }
+    var lastOpened by remember { mutableStateOf<OpenedDifference?>(null) }
+    LaunchedEffect(playing, opened) {
+        if (playing != null || opened != null) {
+            last = playing
+            lastOpened = opened
+        }
+    }
     val reduced = LocalReducedMotion.current
     AnimatedVisibility(
-        visible = playing != null,
+        visible = playing != null || opened != null,
         modifier = modifier,
         enter = fadeIn(tween(if (reduced) 0 else TldhMotion.ENTER_MS, easing = TldhMotion.Enter)) +
             slideInVertically(tween(if (reduced) 0 else TldhMotion.ENTER_MS, easing = TldhMotion.Enter)) { it / 2 },
         exit = fadeOut(tween(if (reduced) 0 else 180)) + slideOutVertically(tween(if (reduced) 0 else 180)) { it / 2 }
     ) {
         val shown = playing ?: last
+        val difference = opened ?: lastOpened.takeIf { playing == null }
+        if (difference != null) {
+            GlassPane(state = glass, shape = TldhShapes.Group, tint = TldhGlass.PaneTint, edge = GlassEdge.Outline, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(start = 18.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(difference.title, style = TldhType.BodyStrong)
+                        Text(difference.text, style = TldhType.Small, color = TldhColors.TextMuted)
+                    }
+                    when {
+                        playing != null -> RoundIconButton(icon = TldhIcons.Stop, contentDescription = "Wiedergabe stoppen", onClick = onStop, iconSize = 18.dp)
+                        canPlay -> RoundIconButton(icon = TldhIcons.Play, contentDescription = "Noch einmal abspielen", onClick = onReplay, iconSize = 18.dp)
+                    }
+                    RoundIconButton(icon = TldhIcons.Close, contentDescription = "Hinweis schließen", onClick = onClose, iconSize = 18.dp)
+                }
+            }
+            return@AnimatedVisibility
+        }
         GlassPane(state = glass, shape = TldhShapes.Pill, tint = TldhGlass.PaneTint, edge = GlassEdge.Outline) {
             Row(
                 modifier = Modifier.padding(start = 18.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -864,7 +1082,10 @@ private fun markStyle(confidence: ConfidenceLevel): MarkStyle? = when (confidenc
 
 private fun cleanWord(text: String): String = text.trim().trimEnd(',', '.', '!', '?', ';', ':').trim('„', '“', '"')
 
-private fun formatSummary(summary: AudioSummary, transcription: TranscriptionOutcome): String = buildString {
+private fun formatSummary(result: TldhUiState.Result): String = buildString {
+    val summary = result.summary
+    val transcription = result.transcription
+    val checks = checksBesides(result)
     appendLine("tl;dh · Long story, short.")
     appendLine()
     if (transcription.muchMissing) {
@@ -878,10 +1099,18 @@ private fun formatSummary(summary: AudioSummary, transcription: TranscriptionOut
         appendLine("Nicht verstanden")
         transcription.gaps.forEach { appendLine("- ${UiText.timeRange(it)}") }
     }
-    if (summary.checks.isNotEmpty()) {
+    result.checked?.takeIf { it.critical.isNotEmpty() }?.let { checked ->
+        appendLine()
+        appendLine("Prüfen (unterschiedlich verstanden)")
+        checked.critical.forEach { finding ->
+            val (accurate, quick) = finding.difference.accurate.of(transcription.words) to finding.difference.quick.of(checked.quickWords)
+            appendLine("- ${finding.category.label}: ${UiText.understood(accurate)}. ${UiText.otherUnderstood(quick)}")
+        }
+    }
+    if (checks.isNotEmpty()) {
         appendLine()
         appendLine("Prüfen (unsicher erkannt)")
-        summary.checks.forEach { appendLine("- ${it.category.label}: \"${cleanWord(it.word.text)}\" in: ${it.sentence}") }
+        checks.forEach { appendLine("- ${it.category.label}: \"${cleanWord(it.word.text)}\" in: ${it.sentence}") }
     }
     listOf(
         "Fragen an dich" to summary.questions,

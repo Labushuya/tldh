@@ -27,10 +27,11 @@ fun ModelOptions(
     selected: RecognitionModel?,
     onSelect: (RecognitionModel) -> Unit,
     onCancelDownload: () -> Unit,
+    options: List<RecognitionModel> = models.offered,
     statusFor: (RecognitionModel) -> Pair<String, Boolean>
 ) {
     Column(Modifier.selectableGroup()) {
-        models.offered.forEachIndexed { index, spec ->
+        options.forEachIndexed { index, spec ->
             if (index > 0) GroupDivider(inset = 0.dp)
             val download = models.download?.takeIf { it.spec == spec }
             RadioRow(

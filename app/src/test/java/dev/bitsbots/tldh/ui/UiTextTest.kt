@@ -3,11 +3,35 @@ package dev.bitsbots.tldh.ui
 import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiTextTest {
+    @Test
+    fun nothingIsFinishedWhileACheckFollows() {
+        listOf(UiText.remainingText(3, checkFollows = true), UiText.progressTitle(99, 2, checkFollows = true), UiText.progressTitle(100, null, checkFollows = true), UiText.checking(100))
+            .forEach { assertFalse(it, "fertig" in it) }
+        assertEquals("99 % · gleich lesbar", UiText.progressTitle(99, 2, checkFollows = true))
+        assertEquals("99 % · gleich fertig", UiText.progressTitle(99, 2))
+    }
+
+    @Test
+    fun whatTheOtherOneUnderstoodIsQuotedWithoutPunctuation() {
+        fun words(text: String) = text.split(" ").map { TranscriptWord(it, null, null, 1f) }
+        assertEquals("„15 Uhr“", UiText.understood(words("15 Uhr.")))
+        assertEquals("Hier könnte etwas fehlen", UiText.understood(emptyList()))
+        assertEquals("„Schnell“ hat „5 Uhr“ verstanden.", UiText.otherUnderstood(words("5 Uhr?")))
+        assertEquals("„Schnell“ hat hier nichts verstanden.", UiText.otherUnderstood(emptyList()))
+        assertTrue(UiText.otherUnderstood(List(200) { TranscriptWord("wort", null, null, 1f) }).length < 130)
+        assertEquals(
+            listOf("Keine Unterschiede", "12 Unterschiede", "1 wichtiger Unterschied", "12 Unterschiede, davon 2 wichtig"),
+            listOf(0 to 0, 12 to 0, 1 to 1, 12 to 2).map { (count, critical) -> UiText.differencesFound(count, critical) }
+        )
+        assertEquals(listOf("Keine Unterschiede", "1 Unterschied", "12 Unterschiede"), listOf(0, 1, 12).map { UiText.differences(it) })
+    }
+
     @Test
     fun recognizesWhatsAppVoiceNotes() {
         assertEquals("WhatsApp", UiText.sourceLabel(AudioOrigin.SHARE, "PTT-20260704-WA0000.opus"))
@@ -61,6 +85,7 @@ class UiTextTest {
         assertEquals("in 21 s transkribiert", UiText.transcribedIn(21_200))
         assertEquals("in 1:05 min transkribiert", UiText.transcribedIn(65_000))
         assertEquals("in 1 s transkribiert", UiText.transcribedIn(300))
+        assertEquals("in 21 s genau geprüft", UiText.checkedIn(21_200))
     }
 
     @Test

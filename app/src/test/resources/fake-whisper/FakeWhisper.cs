@@ -8,13 +8,15 @@ class FakeWhisper {
     string dir = Path.GetDirectoryName(program);
     // Windows cannot rename a folder that is some process's working directory; Android can.
     Directory.SetCurrentDirectory(dir);
-    string mode = File.ReadAllText(Path.Combine(dir, "mode.txt")).Trim();
+    string own = Path.Combine(dir, "cohere-mode.txt");
+    bool cohere = Path.GetFileName(program).Contains("cohere");
+    string mode = File.ReadAllText(cohere && File.Exists(own) ? own : Path.Combine(dir, "mode.txt")).Trim();
     string outBase = null, pcm = null;
     for (int i = 0; i < args.Length - 1; i++) {
       if (args[i] == "-of") outBase = @"\\?\" + args[i + 1];
       if (args[i] == "--pcm") pcm = args[i + 1];
     }
-    if (pcm != null) return Lines(dir, Path.GetFileName(program).Contains("cohere") ? "cohere" : "tinyasr", mode, pcm);
+    if (pcm != null) return Lines(dir, cohere ? "cohere" : "tinyasr", mode, pcm);
     File.AppendAllText(Path.Combine(dir, "runs.txt"), outBase + "\n");
     Console.Error.WriteLine("whisper_print_progress_callback: progress =  50%");
     Console.WriteLine("[00:00:00.000 --> 00:00:01.000]  Hallo Welt"); Console.Out.Flush();

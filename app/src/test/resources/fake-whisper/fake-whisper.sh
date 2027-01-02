@@ -2,6 +2,7 @@
 # Stands in for whisper-cli, tinyasr-cli and cohere-cli in engine tests (Linux, macOS). FakeWhisper.cs does the same on Windows.
 dir=$(dirname "$0")
 mode=$(cat "$dir/mode.txt")
+case "$0" in *cohere*) [ -e "$dir/cohere-mode.txt" ] && mode=$(cat "$dir/cohere-mode.txt") ;; esac
 while [ $# -gt 1 ]; do
   [ "$1" = "-of" ] && out="$2"
   [ "$1" = "--pcm" ] && pcm="$2"

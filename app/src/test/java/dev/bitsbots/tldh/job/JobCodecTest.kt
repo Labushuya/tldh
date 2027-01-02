@@ -38,7 +38,21 @@ class JobCodecTest {
         modelName = "Base (schnell)",
         elapsedMs = 9_000L,
         resultOpens = 2,
-        corrections = mapOf(0 to "Bohreraufsatz")
+        corrections = mapOf(0 to "Bohreraufsatz"),
+        check = CheckRecord(
+            status = CheckStatus.DONE,
+            attempts = 2,
+            result = CheckResult(
+                transcript = "Den Bohreraufsatz nicht vergessen",
+                words = listOf(TranscriptWord("Den", 700L, 900L, 0.8f), TranscriptWord("Bohreraufsatz", 1_000L, 2_100L, 0.95f)),
+                gaps = listOf(SpeechGap(4_000L, 9_500L)),
+                possibleGaps = listOf(SpeechGap(12_000L, 13_100L)),
+                performance = listOf("Display aus: 40 s"),
+                modelId = "cohere-transcribe-2-nano",
+                modelName = "Cohere (Genau)",
+                elapsedMs = 41_000L
+            )
+        )
     )
 
     @Test
@@ -65,6 +79,27 @@ class JobCodecTest {
         assertEquals(sample().copy(gaps = emptyList()), JobCodec.decode(old))
         val older = org.json.JSONObject(JobCodec.encode(sample())).apply { remove("possibleGaps") }.toString()
         assertEquals(sample().copy(possibleGaps = emptyList()), JobCodec.decode(older))
+    }
+
+    @Test
+    fun everyStateOfTheCheckSurvivesARoundTrip() {
+        (listOf(CheckRecord(CheckStatus.OPEN, attempts = 1)) + CheckStop.entries.map { CheckRecord(CheckStatus.STOPPED, 2, it) } + null).forEach { check ->
+            val record = sample().copy(check = check)
+            assertEquals(record, JobCodec.decode(JobCodec.encode(record)))
+        }
+    }
+
+    @Test
+    fun stateFromBeforeTheSecondPassStaysReadable() {
+        val old = org.json.JSONObject(JobCodec.encode(sample())).apply { remove("check") }.toString()
+        assertEquals(sample().copy(check = null), JobCodec.decode(old))
+    }
+
+    @Test
+    fun anUnreadableCheckDoesNotCostTheResult() {
+        fun with(change: org.json.JSONObject.() -> Unit) = org.json.JSONObject(JobCodec.encode(sample())).apply { getJSONObject("check").change() }.toString()
+        listOf(with { put("status", "later") }, with { remove("result") }, with { put("attempts", -1) }, with { getJSONObject("result").put("words", "none") })
+            .forEach { assertEquals(sample().copy(check = null), JobCodec.decode(it)) }
     }
 
     @Test

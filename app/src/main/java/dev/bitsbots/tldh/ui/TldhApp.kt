@@ -32,16 +32,18 @@ import dev.bitsbots.tldh.analysis.ReplyTone
 import dev.bitsbots.tldh.engine.RunFailures
 import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.share.SharedAudio
+import dev.bitsbots.tldh.transcription.CohereNano
 import dev.bitsbots.tldh.transcription.TinyAsrGerman
 import dev.bitsbots.tldh.transcription.downloadLabel
 import dev.bitsbots.tldh.transcription.megabytes
 import dev.bitsbots.tldh.ui.screens.ConfirmDialog
+import dev.bitsbots.tldh.ui.screens.CheckActions
 import dev.bitsbots.tldh.ui.screens.ErrorScreen
 import dev.bitsbots.tldh.ui.screens.InterruptedScreen
+import dev.bitsbots.tldh.ui.screens.ModelOffer
 import dev.bitsbots.tldh.ui.screens.PhoneInfo
 import dev.bitsbots.tldh.ui.screens.ProcessingScreen
 import dev.bitsbots.tldh.ui.screens.QuickInstead
-import dev.bitsbots.tldh.ui.screens.QuickOffer
 import dev.bitsbots.tldh.ui.screens.RecognitionStatus
 import dev.bitsbots.tldh.ui.screens.ResultScreen
 import dev.bitsbots.tldh.ui.screens.SettingsScreen
@@ -59,6 +61,7 @@ private const val KEY_TONE = "reply_tone"
 private const val KEY_MARK_UNCERTAIN = "mark_uncertain"
 private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
 private const val KEY_QUICK_OFFER_DISMISSED = "quick_offer_dismissed"
+private const val KEY_ACCURATE_OFFER_DISMISSED = "accurate_offer_dismissed"
 private const val RESULT_SETTLED_MS = 1000L
 
 /** What is on screen: the settings page or the current step of the voice-note flow. */
@@ -99,6 +102,7 @@ fun TldhApp(
     val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
     val flow by engine.flow.collectAsStateWithLifecycle()
+    val secondPass by engine.secondPass.collectAsStateWithLifecycle()
     val models by engine.models.collectAsStateWithLifecycle()
     val toast by engine.toast.collectAsStateWithLifecycle()
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -202,18 +206,37 @@ fun TldhApp(
         models.download != null -> RecognitionStatus("Wird geladen · ${((models.download?.progress ?: 0f) * 100).toInt()} %", StatusTone.Busy)
         models.testing != null -> RecognitionStatus("Kurzer Test", StatusTone.Busy)
         models.active in models.failed -> RecognitionStatus("${models.active?.qualityLabel} · Test nicht bestanden", StatusTone.Attention)
-        else -> models.active?.let { RecognitionStatus("${it.qualityLabel} · bereit", StatusTone.Ready) }
-            ?: RecognitionStatus("Nicht eingerichtet", StatusTone.Attention)
+        models.inUse.isEmpty() -> RecognitionStatus("Nicht eingerichtet", StatusTone.Attention)
+        else -> RecognitionStatus("${models.inUse.joinToString(" + ") { it.qualityLabel }} · bereit", StatusTone.Ready)
     }
     var quickOfferDismissed by remember { mutableStateOf(prefs.getBoolean(KEY_QUICK_OFFER_DISMISSED, false)) }
     val quickOffer = if (models.suggestsQuick && !quickOfferDismissed) {
-        QuickOffer(
+        ModelOffer(
+            title = "Neu: Schnell",
+            text = "Auch lange Sprachnachrichten sind meist in Sekunden fertig. Nach dem Laden nutzt tl;dh „Schnell“, zurückwechseln kannst du in den Einstellungen.",
             size = TinyAsrGerman.downloadLabel,
             error = models.error,
             onLoad = { engine.downloadModel(TinyAsrGerman) },
             onDismiss = {
                 quickOfferDismissed = true
                 prefs.edit().putBoolean(KEY_QUICK_OFFER_DISMISSED, true).apply()
+            }
+        )
+    } else {
+        null
+    }
+    var accurateOfferDismissed by remember { mutableStateOf(prefs.getBoolean(KEY_ACCURATE_OFFER_DISMISSED, false)) }
+    val accurateOffer = if (models.suggestsAccurate && !accurateOfferDismissed) {
+        ModelOffer(
+            title = "Dazu passt: Genau",
+            text = "„Genau“ versteht mehr als „Schnell“. Du liest weiter sofort den schnellen Text, und tl;dh prüft ihn danach von selbst. " +
+                "Lade es am besten über WLAN.",
+            size = CohereNano.downloadLabel,
+            error = models.error,
+            onLoad = { engine.downloadModel(CohereNano) },
+            onDismiss = {
+                accurateOfferDismissed = true
+                prefs.edit().putBoolean(KEY_ACCURATE_OFFER_DISMISSED, true).apply()
             }
         )
     } else {
@@ -243,14 +266,15 @@ fun TldhApp(
                 onSelectModel = { spec -> if (spec in models.installed) engine.activateModel(spec) else engine.downloadModel(spec) },
                 onCancelDownload = { engine.cancelDownload() },
                 onDeleteModels = { engine.deleteModels(it) },
+                onAutoCheckChange = { engine.setAutoCheck(it) },
                 phone = PhoneInfo(
                     engine.phoneTier,
                     engine.phoneRamGb,
                     readNotes = { engine.phoneNotes() },
-                    onMeasure = { engine.measureSpeed() },
+                    onMeasure = { engine.measureSpeed(it) },
                     onAskAgain = { engine.askAboutMemoryAgain(it) }
                 ),
-                autoThreads = engine.autoThreads((models.active ?: models.recommended).engine),
+                autoThreads = engine.autoThreads((models.first ?: models.recommended).engine),
                 threadChoice = threadChoice,
                 onThreadChoice = { engine.setThreadChoice(it) },
                 background = background,
@@ -271,6 +295,7 @@ fun TldhApp(
                 TldhUiState.Idle -> StartScreen(
                     recognition = recognition,
                     quickOffer = quickOffer,
+                    accurateOffer = accurateOffer,
                     // Only what the next voice note would run with. Others say so in the settings.
                     failedTest = models.active?.takeIf { it in models.failed }?.let { model -> models.tests[model]?.let { RunFailures.testVerdict(model, it.outcome) } },
                     toast = toast,
@@ -301,6 +326,12 @@ fun TldhApp(
                 is TldhUiState.Result -> {
                     ResultScreen(
                         result = state,
+                        secondPass = { secondPass },
+                        check = CheckActions(
+                            onStart = { engine.checkNow() }.takeIf { models.canCheck && state.transcription.pcmFile != null },
+                            onCancel = { engine.cancelCheck() },
+                            onShow = { engine.showVersion(accurate = it) }
+                        ),
                         markUncertain = markUncertain,
                         tone = tone,
                         onToneChange = { changeTone(it) },

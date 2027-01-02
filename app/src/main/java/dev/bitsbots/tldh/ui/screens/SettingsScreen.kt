@@ -77,7 +77,7 @@ class PhoneInfo(
     val ramGb: Int,
     /** Why something does not run here, or not at the moment. */
     val readNotes: () -> List<String>,
-    val onMeasure: () -> Unit,
+    val onMeasure: (RecognitionModel) -> Unit,
     /** Takes back that a recognition starts although memory is short. */
     val onAskAgain: (RecognitionModel) -> Unit
 )
@@ -89,6 +89,7 @@ fun SettingsScreen(
     onSelectModel: (RecognitionModel) -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteModels: (List<RecognitionModel>) -> Unit,
+    onAutoCheckChange: (Boolean) -> Unit,
     autoThreads: Int,
     threadChoice: Int,
     onThreadChoice: (Int) -> Unit,
@@ -114,7 +115,16 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(28.dp)
         ) {
             if (!background.ok) BackgroundSection(background)
-            RecognitionSection(models, onSelectModel, onCancelDownload, onDeleteRequest = { confirmDelete = true }, autoThreads, threadChoice, onThreadChoice)
+            RecognitionSection(
+                models,
+                onSelectModel,
+                onCancelDownload,
+                onDeleteRequest = { confirmDelete = true },
+                onAutoCheckChange,
+                autoThreads,
+                threadChoice,
+                onThreadChoice
+            )
             PhoneSection(phone, models)
             RepliesSettings(tone, onToneChange, markUncertain, onMarkUncertainChange)
             if (updates != null) UpdatesSection(updates, appVersion)
@@ -125,13 +135,21 @@ fun SettingsScreen(
     if (confirmDelete) {
         val unused = models.unused
         ConfirmDialog(
-            title = if (unused.isEmpty()) "Modell löschen?" else "Ungenutzte Modelle löschen?",
+            title = when {
+                unused.isNotEmpty() -> "Ungenutzte Modelle löschen?"
+                models.inUse.size > 1 -> "Beide Modelle löschen?"
+                else -> "Modell löschen?"
+            },
             text = if (unused.isEmpty()) {
-                "Für die nächste Sprachnachricht lädt tl;dh das Modell dann neu herunter."
+                if (models.inUse.size > 1) {
+                    "Für die nächste Sprachnachricht lädt tl;dh „Schnell“ dann neu herunter. Soll nur „Genau“ weg, schalte vorher „Automatisch genau prüfen“ aus."
+                } else {
+                    "Für die nächste Sprachnachricht lädt tl;dh das Modell dann neu herunter."
+                }
             } else {
                 "${unused.joinToString(" und ") { "„${it.qualityLabel}“" + if (it in models.unfinished) " (nicht vollständig geladen)" else "" }} " +
                     "${if (unused.size == 1) "wird" else "werden"} gelöscht, das macht ${megabytes(unused.sumOf { models.bytesOf(it) })} frei." +
-                    models.active?.let { " „${it.qualityLabel}“ bleibt." }.orEmpty()
+                    models.inUse.takeIf { it.isNotEmpty() }?.let { kept -> " ${kept.joinToString(" und ") { "„${it.qualityLabel}“" }} ${if (kept.size == 1) "bleibt" else "bleiben"}." }.orEmpty()
             },
             confirm = "Löschen",
             dismiss = "Abbrechen",
@@ -150,6 +168,7 @@ private fun RecognitionSection(
     onSelectModel: (RecognitionModel) -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteRequest: () -> Unit,
+    onAutoCheckChange: (Boolean) -> Unit,
     autoThreads: Int,
     threadChoice: Int,
     onThreadChoice: (Int) -> Unit
@@ -167,14 +186,16 @@ private fun RecognitionSection(
             } else {
                 ModelOptions(
                     models = models,
-                    selected = models.download?.spec ?: models.testing ?: models.active,
+                    options = models.choices,
+                    selected = models.download?.spec ?: models.testing ?: models.first,
                     onSelect = onSelectModel,
                     onCancelDownload = onCancelDownload,
                     statusFor = { spec ->
                         when {
                             spec == models.testing -> "Kurzer Test läuft" to false
                             spec in models.failed -> "Test nicht bestanden · ${spec.storageLabel}" to false
-                            spec == models.active -> "Aktiv · ${spec.storageLabel}" to true
+                            spec == models.first -> "Aktiv · ${spec.storageLabel}" to true
+                            spec in models.inUse -> "Prüft danach · ${spec.storageLabel}" to true
                             spec in models.installed -> "Geladen · ${spec.storageLabel}" to false
                             spec in models.unfinished -> "Nicht vollständig geladen · ${megabytes(models.bytesOf(spec))} belegt. Antippen lädt weiter." to false
                             else -> "Nicht geladen · ${spec.downloadLabel} Download" to false
@@ -182,6 +203,15 @@ private fun RecognitionSection(
                     }
                 )
                 GroupDivider(inset = 0.dp)
+                if (models.canCheck) {
+                    SwitchRow(
+                        title = "Automatisch genau prüfen",
+                        subtitle = "Du liest gleich den schnellen Text. „Genau“ prüft ihn danach von selbst.",
+                        checked = models.checksAfterwards,
+                        onCheckedChange = onAutoCheckChange
+                    )
+                    GroupDivider(inset = 0.dp)
+                }
                 ThreadChoice(autoThreads, threadChoice, onThreadChoice)
                 GroupDivider(inset = 0.dp)
                 Row(
@@ -250,7 +280,7 @@ private fun PhoneSection(phone: PhoneInfo, models: ModelUiState) {
                     DeviceTier.BASE -> "„Schnell“ passt am besten zu diesem Handy. Größere Erkennungen brauchen mehr Arbeitsspeicher und deutlich länger."
                 }
             )
-            models.active?.let { active ->
+            models.inUse.forEach { model ->
                 GroupDivider()
                 Row(
                     modifier = Modifier
@@ -259,21 +289,25 @@ private fun PhoneSection(phone: PhoneInfo, models: ModelUiState) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val result = models.tests[active]
+                    val result = models.tests[model]
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Tempo mit „${active.qualityLabel}“", style = TldhType.Row)
+                        Text("Tempo mit „${model.qualityLabel}“", style = TldhType.Row)
                         Text(
                             when {
-                                models.testing == active -> "Wird gemessen …"
+                                models.testing == model -> "Wird gemessen …"
                                 result == null -> "Noch nicht gemessen."
-                                !result.passed -> RunFailures.testVerdict(active, result.outcome)
+                                !result.passed -> RunFailures.testVerdict(model, result.outcome)
                                 else -> result.msPerMinute?.let { UiText.speed(it) } ?: "Noch nicht gemessen."
                             },
                             style = TldhType.Small.tabular(),
                             color = if (result?.passed == false) TldhColors.Danger else TldhColors.TextMuted
                         )
                     }
-                    if (models.testing == active) Spinner(Modifier.padding(end = 12.dp)) else GhostButton(text = "Messen", onClick = phone.onMeasure, enabled = !models.busy)
+                    if (models.testing == model) {
+                        Spinner(Modifier.padding(end = 12.dp))
+                    } else {
+                        GhostButton(text = "Messen", onClick = { phone.onMeasure(model) }, enabled = !models.busy)
+                    }
                 }
             }
             notes.forEach { note ->

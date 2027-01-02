@@ -211,7 +211,12 @@ object WorkNotifications {
         if (!manager.areNotificationsEnabled()) return
         ensureChannels(context)
         val (title, text) = when (outcome) {
-            is TldhUiState.Result -> "Zusammenfassung fertig" to "Antippen, um die Sprachnachricht zu lesen."
+            is TldhUiState.Result ->
+                if (outcome.checked == null) {
+                    "Zusammenfassung fertig" to "Antippen, um die Sprachnachricht zu lesen."
+                } else {
+                    "Genau geprüft und fertig" to "Antippen, um die genaue Fassung zu lesen."
+                }
             TldhUiState.NeedsModel -> "Sprachnachricht wartet" to "Antippen, um die Erkennung einzurichten."
             // The reason is tl;dh's own text and says nothing about the voice note.
             is TldhUiState.Interrupted -> outcome.problem.headline to "Deine Sprachnachricht wartet. Antippen für Details."
