@@ -77,7 +77,9 @@ class PhoneInfo(
     val ramGb: Int,
     /** Why something does not run here, or not at the moment. */
     val readNotes: () -> List<String>,
-    val onMeasure: () -> Unit
+    val onMeasure: () -> Unit,
+    /** Takes back that a recognition starts although memory is short. */
+    val onAskAgain: (RecognitionModel) -> Unit
 )
 
 @Composable
@@ -85,6 +87,7 @@ fun SettingsScreen(
     models: ModelUiState,
     phone: PhoneInfo,
     onSelectModel: (RecognitionModel) -> Unit,
+    onCancelDownload: () -> Unit,
     onDeleteModels: (List<RecognitionModel>) -> Unit,
     autoThreads: Int,
     threadChoice: Int,
@@ -111,7 +114,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(28.dp)
         ) {
             if (!background.ok) BackgroundSection(background)
-            RecognitionSection(models, onSelectModel, onDeleteRequest = { confirmDelete = true }, autoThreads, threadChoice, onThreadChoice)
+            RecognitionSection(models, onSelectModel, onCancelDownload, onDeleteRequest = { confirmDelete = true }, autoThreads, threadChoice, onThreadChoice)
             PhoneSection(phone, models)
             RepliesSettings(tone, onToneChange, markUncertain, onMarkUncertainChange)
             if (updates != null) UpdatesSection(updates, appVersion)
@@ -145,6 +148,7 @@ fun SettingsScreen(
 private fun RecognitionSection(
     models: ModelUiState,
     onSelectModel: (RecognitionModel) -> Unit,
+    onCancelDownload: () -> Unit,
     onDeleteRequest: () -> Unit,
     autoThreads: Int,
     threadChoice: Int,
@@ -163,15 +167,16 @@ private fun RecognitionSection(
             } else {
                 ModelOptions(
                     models = models,
-                    selected = models.download?.spec ?: models.active,
+                    selected = models.download?.spec ?: models.testing ?: models.active,
                     onSelect = onSelectModel,
+                    onCancelDownload = onCancelDownload,
                     statusFor = { spec ->
                         when {
                             spec == models.testing -> "Kurzer Test läuft" to false
                             spec in models.failed -> "Test nicht bestanden · ${spec.storageLabel}" to false
                             spec == models.active -> "Aktiv · ${spec.storageLabel}" to true
                             spec in models.installed -> "Geladen · ${spec.storageLabel}" to false
-                            spec in models.unfinished -> "Nicht vollständig geladen · ${megabytes(models.bytesOf(spec))} belegt" to false
+                            spec in models.unfinished -> "Nicht vollständig geladen · ${megabytes(models.bytesOf(spec))} belegt. Antippen lädt weiter." to false
                             else -> "Nicht geladen · ${spec.downloadLabel} Download" to false
                         }
                     }
@@ -208,6 +213,14 @@ private fun RecognitionSection(
         models.error?.let {
             Text(it, style = TldhType.Caption, color = TldhColors.Danger, modifier = Modifier.padding(horizontal = 4.dp))
         }
+        if (models.unsuitable.isNotEmpty()) {
+            Text(
+                UiText.onlyForLargePhones(models.unsuitable.map { it.qualityLabel }),
+                style = TldhType.Caption,
+                color = TldhColors.TextMuted,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
         Text(
             "Modelle werden einmalig geladen und danach offline genutzt.",
             style = TldhType.Caption,
@@ -222,7 +235,7 @@ private fun RecognitionSection(
 private fun PhoneSection(phone: PhoneInfo, models: ModelUiState) {
     // Read again when the user comes back (other apps closed, phone cooled down) and after a test.
     var notes by remember { mutableStateOf(emptyList<String>()) }
-    LifecycleResumeEffect(models.testing, models.installed) {
+    LifecycleResumeEffect(models.testing, models.installed, models.startsAnyway) {
         notes = phone.readNotes()
         onPauseOrDispose { }
     }
@@ -266,6 +279,19 @@ private fun PhoneSection(phone: PhoneInfo, models: ModelUiState) {
             notes.forEach { note ->
                 GroupDivider()
                 IconRow(icon = TldhIcons.Warning, iconTint = TldhColors.Danger, title = note)
+            }
+            models.installed.filter { it in models.startsAnyway }.forEach { model ->
+                GroupDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 56.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("„${model.qualityLabel}“ startet auch bei wenig Arbeitsspeicher", style = TldhType.Row, modifier = Modifier.weight(1f))
+                    GhostButton(text = "Wieder fragen", onClick = { phone.onAskAgain(model) })
+                }
             }
         }
     }
@@ -441,6 +467,8 @@ private class License(val text: String, val file: String)
 private val licenses = listOf(
     License("TinyASR · Apache License 2.0 · github.com/dkaraush/tinyasr, für tl;dh um die Wortsicherheit ergänzt", "Apache-2.0.txt"),
     License("TinyASR-Modell Französisch/Deutsch · Apache License 2.0 · huggingface.co/TelegramMessenger/TinyASR", "Apache-2.0.txt"),
+    License("transcribe.cpp und ggml · MIT License · Copyright (c) 2026 The transcribe.cpp authors, 2023-2026 The ggml authors, für tl;dh gekürzt und um die Wortsicherheit ergänzt", "transcribe.cpp.txt"),
+    License("Cohere Transcribe 2 Nano · Apache License 2.0 · Cohere und Cohere Labs, umgewandelt von handy-computer · huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf", "Apache-2.0.txt"),
     License("Silero VAD · MIT License · Copyright (c) 2020-present Silero Team", "silero-vad-MIT.txt"),
     License("Rust-Standardbibliothek · MIT License oder Apache License 2.0 · Copyright (c) The Rust Project Contributors", "rust-standard-library.txt"),
     License("whisper.cpp · MIT License · Copyright (c) 2023-2026 The ggml authors", "whisper.cpp-MIT.txt"),
@@ -491,7 +519,7 @@ private fun AboutSection(repositorySlug: String, appVersion: String, channel: St
             IconRow(
                 icon = null,
                 title = "Lizenzen",
-                subtitle = "TinyASR, Silero VAD, whisper.cpp und weitere",
+                subtitle = "TinyASR, Cohere Transcribe, whisper.cpp und weitere",
                 onClick = { showLicenses = !showLicenses },
                 trailing = {
                     Icon(

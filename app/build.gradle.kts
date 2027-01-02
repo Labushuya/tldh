@@ -13,7 +13,7 @@ val appVersionCode = ((findProperty("VERSION_CODE") as String?)
     ?: System.getenv("VERSION_CODE")
     ?: "706").toInt()
 
-/** NDK used to cross-compile whisper.cpp and TinyASR; CI installs exactly this version via sdkmanager. */
+/** NDK used to cross-compile whisper.cpp, TinyASR and transcribe.cpp; CI installs exactly this version via sdkmanager. */
 val nativeNdkVersion = "27.2.12479018"
 
 /**
@@ -77,6 +77,7 @@ fun registerNativeBuild(task: String, scriptName: String, dir: String, sourceDir
 
 val buildWhisperCli = registerNativeBuild("buildWhisperCli", "build-whisper-android.sh", "whisper-native")
 val buildTinyasrCli = registerNativeBuild("buildTinyasrCli", "build-tinyasr-android.sh", "tinyasr-native", "native/tinyasr-cli")
+val buildCohereCli = registerNativeBuild("buildCohereCli", "build-cohere-android.sh", "cohere-native", "native/cohere-cli")
 val releaseKeystoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
 
 val githubRepositoryRaw = (findProperty("GITHUB_REPOSITORY") as String?)
@@ -166,7 +167,7 @@ android {
             // The recognizers are executables, not loadable libraries: they must be extracted to disk on
             // install; their builds strip them, so AGP's own strip step must leave them alone.
             useLegacyPackaging = true
-            keepDebugSymbols += setOf("**/libwhisper_cli*.so", "**/libtinyasr_cli.so")
+            keepDebugSymbols += setOf("**/libwhisper_cli*.so", "**/libtinyasr_cli.so", "**/libcohere_cli*.so")
         }
     }
 
@@ -178,6 +179,7 @@ androidComponents {
     onVariants { variant ->
         variant.sources.jniLibs?.addGeneratedSourceDirectory(buildWhisperCli, BuildNativeCli::outputDir)
         variant.sources.jniLibs?.addGeneratedSourceDirectory(buildTinyasrCli, BuildNativeCli::outputDir)
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(buildCohereCli, BuildNativeCli::outputDir)
     }
 }
 

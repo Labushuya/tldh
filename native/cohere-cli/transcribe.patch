@@ -1,0 +1,334 @@
+diff --git a/src/arch/cohere_v2/model.cpp b/src/arch/cohere_v2/model.cpp
+index c4386b3..ef1bfa7 100644
+--- a/src/arch/cohere_v2/model.cpp
++++ b/src/arch/cohere_v2/model.cpp
+@@ -25,6 +25,7 @@
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
++#include "transcribe-repetition-guard.h"
+ #include "transcribe-meta.h"
+ #include "weights.h"
+ 
+@@ -32,6 +33,7 @@
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <fstream>
+ #include <functional>
+@@ -816,10 +818,24 @@ transcribe_status encode_piece(CohereV2Session *     s,
+ 
+ struct StreamOut {
+     std::vector<int32_t> generated;  // without eos
++    std::vector<float>   token_p;    // tl;dh: softmax probability of each
+     bool                 eos       = false;
+     bool                 truncated = false;
+ };
+ 
++// tl;dh: softmax probability of token `id` in column `col` of the decode logits ([vocab, columns], f32).
++float token_prob_at(const ggml_tensor * logits, int col, int vocab, int32_t id, std::vector<float> & scratch) {
++    scratch.resize(static_cast<size_t>(vocab));
++    ggml_backend_tensor_get(logits, scratch.data(), static_cast<size_t>(col) * vocab * sizeof(float),
++                            static_cast<size_t>(vocab) * sizeof(float));
++    const float mx  = *std::max_element(scratch.begin(), scratch.end());
++    double      sum = 0.0;
++    for (float v : scratch) {
++        sum += std::exp(static_cast<double>(v) - static_cast<double>(mx));
++    }
++    return static_cast<float>(std::exp(static_cast<double>(scratch[id]) - static_cast<double>(mx)) / sum);
++}
++
+ struct DecodeRequest {
+     const std::vector<int32_t> * prompt    = nullptr;
+     int                          cap       = 0;
+@@ -849,9 +865,8 @@ KvCache * ensure_cache(CohereV2Session * s, CohereV2Model * m, size_t idx, int n
+ // (truncated). Polls cancellation between steps; on abort returns
+ // TRANSCRIBE_ERR_ABORTED with the tokens generated so far in `outs`.
+ //
+-// No repetition stop (transcribe::stop_on_repetition): the reference
+-// generate() has none, and parity comes first; a looping transcript runs to
+-// the cap and is reported as truncated.
++// tl;dh: stops on repetition (transcribe::stop_on_repetition) and reports it
++// as truncated. The reference generate() runs a looping transcript to the cap.
+ transcribe_status decode_streams(CohereV2Session *                    s,
+                                  CohereV2Model *                      m,
+                                  const std::vector<const Encoded *> & encs,
+@@ -904,6 +919,8 @@ transcribe_status decode_streams(CohereV2Session *                    s,
+ 
+     // ---- prefill (step 0) ----
+     std::vector<int32_t> next(B, 0);
++    std::vector<float>   first_p(B, 0.0f);
++    std::vector<float>   scratch;
+     {
+         DecodeOptions opt;
+         opt.n_tok         = P;
+@@ -933,6 +950,7 @@ transcribe_status decode_streams(CohereV2Session *                    s,
+         for (int b = 0; b < B; ++b) {
+             next[b]           = am[static_cast<size_t>(b) * P + (P - 1)];
+             streams[b].n_past = P;
++            first_p[b]        = token_prob_at(dg.logits, b * P + (P - 1), hp.vocab_size, next[b], scratch);
+         }
+     }
+ 
+@@ -943,6 +961,7 @@ transcribe_status decode_streams(CohereV2Session *                    s,
+             outs[b].eos = true;
+         } else {
+             outs[b].generated.push_back(next[b]);
++            outs[b].token_p.push_back(first_p[b]);
+             if (P + 1 >= req.cap) {
+                 outs[b].truncated = true;  // the sequence is full without eos
+             } else {
+@@ -1058,6 +1077,12 @@ transcribe_status decode_streams(CohereV2Session *                    s,
+                 continue;
+             }
+             outs[b].generated.push_back(am[i]);
++            outs[b].token_p.push_back(token_prob_at(dg.logits, i, hp.vocab_size, am[i], scratch));
++            if (transcribe::stop_on_repetition(outs[b].generated, kTag)) {
++                outs[b].token_p.resize(outs[b].generated.size());
++                outs[b].truncated = true;
++                continue;
++            }
+             if (cur_len >= req.cap) {
+                 outs[b].truncated = true;
+                 continue;
+@@ -1103,6 +1128,8 @@ transcribe_status decode_streams(CohereV2Session *                    s,
+ struct PieceResult {
+     std::string              text;   // stripped
+     std::vector<AlignedWord> words;  // frames relative to the piece
++    std::vector<int32_t>     ids;    // tl;dh: the decoder's tokens
++    std::vector<float>       token_p;
+     std::string              align_error;
+     int                      n_mel_valid = 0;
+     bool                     truncated   = false;
+@@ -1130,6 +1157,19 @@ void align_piece(CohereV2Model * m, const RunConfig & rc, const Encoded & e, boo
+     }
+ }
+ 
++// tl;dh: the text a token stands for, as it is in the vocabulary: a space in front where a word begins, a single
++// byte for a byte token. Put together, the tokens of a word are its text.
++std::string token_text(const TextProcessor & tp, int32_t id) {
++    std::string t = tp.token(id);
++    if (t.size() == 6 && t.compare(0, 3, "<0x") == 0) {
++        return std::string(1, static_cast<char>(std::strtol(t.c_str() + 3, nullptr, 16)));
++    }
++    for (size_t at = 0; (at = t.find("\xE2\x96\x81", at)) != std::string::npos;) {
++        t.replace(at, 3, " ");
++    }
++    return t;
++}
++
+ // Joins pieces into the session's result slot (or a ResultSet; same member
+ // names): P decode(audio_chunk_index) / _reassemble_chunk_texts and
+ // align_word_timestamps(audio_chunk_index).
+@@ -1196,6 +1236,18 @@ void assemble_result(CohereV2Model * m, const RunConfig & rc, const std::vector<
+                 }
+             }
+             seg.n_words = static_cast<int>(out.words.size()) - seg.first_word;
++            // tl;dh: every token with its probability. Only words have times here.
++            for (size_t k = 0; k < p.ids.size(); ++k) {
++                if (m->text.is_special(p.ids[k])) {
++                    continue;
++                }
++                transcribe_session::TokenEntry te;
++                te.id        = p.ids[k];
++                te.p         = p.token_p[k];
++                te.seg_index = static_cast<int>(out.segments.size());
++                te.text      = token_text(m->text, p.ids[k]);
++                out.tokens.push_back(std::move(te));
++            }
+             out.segments.push_back(std::move(seg));
+         }
+         offset_frames += p.n_mel_valid;
+@@ -1303,6 +1355,8 @@ transcribe_status transcribe_one(CohereV2Session * s,
+         if (!outs.empty()) {
+             pr.text      = m->text.decode(outs[0].generated.data(), outs[0].generated.size());
+             pr.truncated = outs[0].truncated;
++            pr.ids       = outs[0].generated;
++            pr.token_p   = outs[0].token_p;
+         }
+         if (st == TRANSCRIBE_OK && rc.want_words()) {
+             align_piece(m, rc, enc, !long_form && dump >= DumpLevel::Light, pr);
+diff --git a/src/transcribe-arch.cpp b/src/transcribe-arch.cpp
+index 1570c1e..bd5b7d0 100644
+--- a/src/transcribe-arch.cpp
++++ b/src/transcribe-arch.cpp
+@@ -14,125 +14,17 @@
+ 
+ namespace transcribe {
+ 
+-// Per-family Arch instances. Defined in src/arch/<family>/model.cpp.
+-namespace parakeet {
+-extern const Arch arch;
+-}
+-
+-namespace cohere {
+-extern const Arch arch;
+-}
+-
++// tl;dh contains this family only.
+ namespace cohere_v2 {
+ extern const Arch arch;
+ }
+ 
+-namespace canary {
+-extern const Arch arch;
+-}
+-
+-namespace qwen3_asr {
+-extern const Arch arch;
+-}
+-
+-namespace moss {
+-extern const Arch arch;
+-}
+-
+-namespace voxtral {
+-extern const Arch arch;
+-}
+-
+-namespace voxtral_realtime {
+-extern const Arch arch;
+-}
+-
+-namespace canary_qwen {
+-extern const Arch arch;
+-}
+-
+-namespace whisper {
+-extern const Arch arch;
+-}
+-
+-namespace moonshine {
+-extern const Arch arch;
+-}
+-
+-namespace moonshine_streaming {
+-extern const Arch arch;
+-}
+-
+-namespace sensevoice {
+-extern const Arch arch;
+-}
+-
+-namespace funasr_nano {
+-extern const Arch arch;
+-}
+-
+-namespace gigaam {
+-extern const Arch arch;
+-}
+-
+-namespace granite {
+-extern const Arch arch;
+-}
+-
+-namespace granite_nar {
+-extern const Arch arch;
+-}
+-
+-namespace granite5_ctc {
+-extern const Arch arch;
+-}
+-
+-namespace medasr {
+-extern const Arch arch;
+-}
+-
+-namespace sortformer {
+-extern const Arch arch;
+-}
+-
+-namespace nemotron3_diar {
+-extern const Arch arch;
+-}
+-
+-namespace ecapa_tdnn {
+-extern const Arch arch;
+-}
+-
+-namespace silero_vad {
+-extern const Arch arch;
+-}
+-
+-namespace smart_turn {
+-extern const Arch arch;
+-}
+-
+-namespace sava {
+-extern const Arch arch;
+-}
+-
+ const Arch * find_arch(const char * name) {
+     if (name == nullptr) {
+         return nullptr;
+     }
+ 
+     static const Arch * const k_archs[] = {
+-        &parakeet::arch,     &cohere::arch,
+-        &canary::arch,       &qwen3_asr::arch,
+-        &voxtral::arch,      &voxtral_realtime::arch,
+-        &canary_qwen::arch,  &whisper::arch,
+-        &moonshine::arch,    &moonshine_streaming::arch,
+-        &sensevoice::arch,   &funasr_nano::arch,
+-        &gigaam::arch,       &granite::arch,
+-        &granite_nar::arch,  &medasr::arch,
+-        &moss::arch,         &sortformer::arch,
+-        &granite5_ctc::arch, &ecapa_tdnn::arch,
+-        &silero_vad::arch,   &smart_turn::arch,
+-        &sava::arch,         &nemotron3_diar::arch,
+         &cohere_v2::arch,
+     };
+     constexpr size_t k_n = sizeof(k_archs) / sizeof(k_archs[0]);
+diff --git a/src/transcribe.cpp b/src/transcribe.cpp
+index 4056786..250d878 100644
+--- a/src/transcribe.cpp
++++ b/src/transcribe.cpp
+@@ -17,8 +17,6 @@
+ 
+ #include "transcribe.h"
+ 
+-#include "arch/silero_vad/silero_vad.h"
+-#include "arch/whisper/bin_load.h"
+ #include "ggml-backend.h"
+ #include "ggml.h"  // ggml_log_set: route ggml diagnostics into our sink
+ #include "transcribe-abi.h"
+@@ -1120,7 +1118,6 @@ static transcribe_status transcribe_model_load_file_impl(const char *
+         return TRANSCRIBE_ERR_FILE_NOT_FOUND;
+     }
+     uint32_t magic      = 0;
+-    bool     silero_bin = false;
+     {
+         std::ifstream fin(transcribe::path_from_utf8(path), std::ios::binary);
+         if (!fin) {
+@@ -1134,27 +1131,11 @@ static transcribe_status transcribe_model_load_file_impl(const char *
+             return TRANSCRIBE_ERR_GGUF;
+         }
+         magic = uint32_t(bytes[0]) | uint32_t(bytes[1]) << 8 | uint32_t(bytes[2]) << 16 | uint32_t(bytes[3]) << 24;
+-        if (magic == 0x67676d6cu) {
+-            // A bounded tag sniff, never an extension check. Whisper's first
+-            // hparam can equal 10, so require the complete Silero tag as well.
+-            char tag[sizeof("silero-16k") - 1];
+-            if (fin.read(reinterpret_cast<char *>(bytes), sizeof(bytes)) && bytes[0] == sizeof(tag) && bytes[1] == 0 &&
+-                bytes[2] == 0 && bytes[3] == 0 && fin.read(tag, sizeof(tag))) {
+-                silero_bin = std::memcmp(tag, "silero-16k", sizeof(tag)) == 0;
+-            }
+-        }
+     }
+ 
++    // tl;dh: the legacy .bin formats belong to families it does not contain.
+     if (magic == 0x67676d6cu) {
+-        auto header = [&](transcribe_model ** out) {
+-            return silero_bin ? transcribe::silero_vad::load_from_bin_header(path, out) :
+-                                transcribe::whisper::load_from_bin_header(path, out);
+-        };
+-        auto weights = [&](transcribe_model * model) {
+-            return silero_bin ? transcribe::silero_vad::load_from_bin_weights(params, model) :
+-                                transcribe::whisper::load_from_bin_weights(params, model);
+-        };
+-        return load_phases(params, header, weights, out_model);
++        return TRANSCRIBE_ERR_UNSUPPORTED_ARCH;
+     }
+ 
+     // Header-only GGUF inspection. The Loader is stack-allocated; if

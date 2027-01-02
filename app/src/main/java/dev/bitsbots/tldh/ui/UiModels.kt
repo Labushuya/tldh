@@ -1,13 +1,15 @@
 package dev.bitsbots.tldh.ui
 
+import dev.bitsbots.tldh.device.RunVerdict
 import dev.bitsbots.tldh.engine.RunProblem
 import dev.bitsbots.tldh.share.SharedAudio
 import dev.bitsbots.tldh.summarization.AudioSummary
-import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.RecognitionEngine
 import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.TestResult
 import dev.bitsbots.tldh.transcription.TinyAsrGerman
+import dev.bitsbots.tldh.transcription.TranscriptionOutcome
+import dev.bitsbots.tldh.transcription.downloadBytes
 import dev.bitsbots.tldh.transcription.storageBytes
 
 /** Audio shared into tl;dh or picked by the user, not decoded yet. */
@@ -57,8 +59,12 @@ sealed interface TldhUiState {
         val triedWith: RecognitionModel? = null,
         /** The files of [triedWith] were damaged and are deleted: they have to be loaded again. */
         val damaged: Boolean = false,
+        /** What the phone is short of, if that is why it did not start. */
+        val notReady: RunVerdict? = null,
         /** The phone is short of something, but the user may start it anyway. */
-        val mayInsist: Boolean = false
+        val mayInsist: Boolean = false,
+        /** "Schnell" can do it in spite of that, and is the better way. */
+        val quickInstead: Boolean = false
     ) : TldhUiState
 
     /** The user picks the recognition for the voice note that [interrupted] stopped. Closing leads back there. */
@@ -70,6 +76,9 @@ sealed interface TldhUiState {
 }
 
 data class ModelDownload(val spec: RecognitionModel, val progress: Float)
+
+/** Loading [spec] would transfer [bytes] over mobile data or a hotspot. Nothing is loaded until the user says yes. */
+data class MeteredQuestion(val spec: RecognitionModel, val bytes: Long)
 
 data class ModelUiState(
     /** What this build can run on this phone; empty if nothing. */
@@ -85,7 +94,10 @@ data class ModelUiState(
     val testing: RecognitionModel? = null,
     val tests: Map<RecognitionModel, TestResult> = emptyMap(),
     /** Can never run on this phone. */
-    val unsuitable: List<RecognitionModel> = emptyList()
+    val unsuitable: List<RecognitionModel> = emptyList(),
+    /** Start also if memory is short, without asking: the user wanted that once. Can be taken back in the settings. */
+    val startsAnyway: Set<RecognitionModel> = emptySet(),
+    val meteredQuestion: MeteredQuestion? = null
 ) {
     /** Nothing about the models can be changed right now. */
     val busy: Boolean get() = download != null || testing != null
@@ -97,11 +109,11 @@ data class ModelUiState(
     val storageBytes: Long get() = installed.sumOf { it.storageBytes } + unfinished.values.sum()
 
     /**
-     * What a setup selects first: nothing has to be loaded if something is there, else the recommendation. What
-     * failed its test on this phone only comes last.
+     * What a setup selects first: nothing has to be loaded if something is there, else the recommendation, else the
+     * smallest download. What failed its test on this phone only comes last.
      */
     val suggestion: RecognitionModel?
-        get() = (listOfNotNull(active) + installed + recommended + offered).filter { it in offered }.let { order ->
+        get() = (listOfNotNull(active) + installed + recommended + offered.sortedBy { it.downloadBytes }).filter { it in offered }.let { order ->
             order.firstOrNull { it !in failed } ?: order.firstOrNull()
         }
 

@@ -26,7 +26,7 @@ const VAD_OFF: f32 = 0.35;
 const RETRY_SPEECH: f32 = 0.9;
 /// Fewer words are not taken over: mostly they are the neighbours' sounds, heard a second time.
 const RETRY_WORDS: usize = 4;
-/// Distance of words found to their neighbours (s).
+/// Distance of words found to the words of the first run next to them (s).
 const RETRY_EDGE: f32 = 0.08;
 
 struct Args {
@@ -142,16 +142,25 @@ impl Speech {
     }
 }
 
+/// A place without words, in seconds. At the start and at the end of the recording there is no word next to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    from: f32,
+    to: f32,
+    word_before: bool,
+    word_after: bool,
+}
+
 /// The places before, between and after `words` (start, end; in order) with enough speech for a second try.
-fn places_without_words(words: &[(f32, f32)], flags: &[bool]) -> Vec<(f32, f32)> {
+fn places_without_words(words: &[(f32, f32)], flags: &[bool]) -> Vec<Place> {
     let end = flags.len() as f32 * VAD_STEP;
     let mut from = 0.0_f32;
     let mut places = Vec::new();
-    for &(start, stop) in words.iter().chain([&(end, end)]) {
-        let (i, j) = ((from / VAD_STEP) as usize, ((start / VAD_STEP) as usize).min(flags.len()));
-        let speech = flags.get(i..j).map_or(0, |f| f.iter().filter(|f| **f).count());
+    for (i, &(start, stop)) in words.iter().chain([&(end, end)]).enumerate() {
+        let heard = (from / VAD_STEP) as usize..((start / VAD_STEP) as usize).min(flags.len());
+        let speech = flags.get(heard).map_or(0, |f| f.iter().filter(|f| **f).count());
         if speech as f32 * VAD_STEP >= RETRY_SPEECH {
-            places.push((from, start));
+            places.push(Place { from, to: start, word_before: i > 0, word_after: i < words.len() });
         }
         from = from.max(stop);
     }
@@ -164,8 +173,21 @@ fn read_samples(pcm: &mut impl Read, bytes: &mut Vec<u8>, limit: u64) -> Vec<f32
     bytes.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).collect()
 }
 
+/// What is taken over of `words`, heard in the second try of `place`: nothing that touches a word of the first run,
+/// that would be its sound heard once more. Where no word is next to the place, every word counts.
+fn worth_keeping(mut words: Vec<tinyasr::Word>, place: Place) -> Vec<tinyasr::Word> {
+    words.retain(|w| {
+        (!place.word_before || w.start >= place.from + RETRY_EDGE) && (!place.word_after || w.end <= place.to - RETRY_EDGE)
+    });
+    if words.len() < RETRY_WORDS {
+        words.clear();
+    }
+    words
+}
+
 /// Recognizes one place on its own, greedily: that leaves out less than beam search. Empty if it brings nothing.
-fn second_try(models: &tinyasr::Models, lang: &str, pcm: &mut std::fs::File, (from, to): (f32, f32)) -> Vec<tinyasr::Word> {
+fn second_try(models: &tinyasr::Models, lang: &str, pcm: &mut std::fs::File, place: Place) -> Vec<tinyasr::Word> {
+    let Place { from, to, .. } = place;
     let sample = |s: f32| (s as f64 * 16_000.0) as u64;
     let mut left = (sample(to) - sample(from)) * 2;
     pcm.seek(SeekFrom::Start(sample(from) * 2)).unwrap_or_else(|e| fail(&format!("cannot read the audio: {e}")));
@@ -185,11 +207,7 @@ fn second_try(models: &tinyasr::Models, lang: &str, pcm: &mut std::fs::File, (fr
         w.start += from;
         w.end += from;
     }
-    words.retain(|w| w.start >= from + RETRY_EDGE && w.end <= to - RETRY_EDGE);
-    if words.len() < RETRY_WORDS {
-        words.clear();
-    }
-    words
+    worth_keeping(words, place)
 }
 
 fn main() {
@@ -249,7 +267,50 @@ mod tests {
         let heard = flags(30.0, &[(0.0, 30.0)]);
         let places = places_without_words(&[(5.0, 6.0), (6.2, 7.0), (12.0, 13.0), (13.1, 20.0)], &heard);
         assert_eq!(places.len(), 3);
-        assert_eq!((places[0], places[1], places[2].0), ((0.0, 5.0), (7.0, 12.0), 20.0));
+        assert_eq!(places[0], Place { from: 0.0, to: 5.0, word_before: false, word_after: true });
+        assert_eq!(places[1], Place { from: 7.0, to: 12.0, word_before: true, word_after: true });
+        assert_eq!((places[2].from, places[2].word_before, places[2].word_after), (20.0, true, false));
+    }
+
+    /// Words of 0.3 s, one after the other.
+    fn heard(from: f32, count: usize) -> Vec<tinyasr::Word> {
+        (0..count)
+            .map(|i| from + i as f32 * 0.3)
+            .map(|start| tinyasr::Word { text: "ja".into(), start, end: start + 0.3, join: false, p: 0.9 })
+            .collect()
+    }
+
+    fn starts(words: &[tinyasr::Word]) -> Vec<f32> {
+        words.iter().map(|w| w.start).collect()
+    }
+
+    #[test]
+    fn words_found_between_others_keep_their_distance_to_them() {
+        let place = Place { from: 10.0, to: 12.0, word_before: true, word_after: true };
+        let inside = heard(10.1, 6);
+        assert_eq!(starts(&worth_keeping(inside.clone(), place)), starts(&inside));
+        // The first one begins with the sound of the word before, the last one ends with that of the word after.
+        assert_eq!(starts(&worth_keeping(heard(10.02, 6), place)), starts(&heard(10.02, 6)[1..]));
+        assert_eq!(starts(&worth_keeping(heard(10.18, 6), place)), starts(&heard(10.18, 6)[..5]));
+    }
+
+    #[test]
+    fn a_word_at_the_very_start_or_end_of_the_recording_is_kept() {
+        let start = Place { from: 0.0, to: 3.0, word_before: false, word_after: true };
+        assert_eq!(starts(&worth_keeping(heard(0.0, 4), start)), starts(&heard(0.0, 4)));
+        let end = Place { from: 20.0, to: 21.5, word_before: true, word_after: false };
+        assert_eq!(starts(&worth_keeping(heard(20.3, 4), end)), starts(&heard(20.3, 4)));
+        // Only the side without a neighbour is open.
+        assert_eq!(starts(&worth_keeping(heard(20.0, 5), end)), starts(&heard(20.0, 5)[1..]));
+    }
+
+    #[test]
+    fn a_few_words_are_rather_the_sounds_of_the_neighbours() {
+        let place = Place { from: 0.0, to: 9.0, word_before: false, word_after: true };
+        assert_eq!(worth_keeping(heard(1.0, 4), place).len(), 4);
+        assert!(worth_keeping(heard(1.0, 3), place).is_empty());
+        // Too few are left once the one that touches the next word is gone.
+        assert!(worth_keeping(heard(7.95, 4), place).is_empty());
     }
 
     #[test]

@@ -117,8 +117,8 @@ jobs:
             -PVERSION_CODE="${{ steps.version.outputs.version_code }}" \
             assembleRelease
 
-      - name: Check TinyASR in the release APK
-        run: python3 scripts/check-tinyasr-in-apk.py app/build/outputs/apk/release/*.apk
+      - name: Check the recognizers in the release APK
+        run: python3 scripts/check-recognizers-in-apk.py app/build/outputs/apk/release/*.apk
 
       - name: Collect SemVer APK and checksums
         run: |

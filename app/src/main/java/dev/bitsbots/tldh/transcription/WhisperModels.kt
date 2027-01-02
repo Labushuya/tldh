@@ -29,7 +29,7 @@ data class WhisperModelSpec(
 }
 
 data class CpuFeatures(val dotProd: Boolean, val fp16: Boolean) {
-    /** Matches the libwhisper_cli_dotprod.so build (armv8.2-a+dotprod+fp16). */
+    /** Matches the lib*_cli_dotprod.so builds (armv8.2-a+dotprod+fp16). */
     val supportsDotProdBuild: Boolean get() = dotProd && fp16
 
     companion object {
@@ -103,11 +103,12 @@ object WhisperModelCatalog {
     val small = WhisperModelSpec(
         id = "small-q5_1",
         displayName = "Whisper small",
-        qualityLabel = "Genau",
+        // Was "Genau" until Cohere Transcribe took over that name.
+        qualityLabel = "Gründlich",
         fileName = "ggml-small-q5_1.bin",
         sha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
         sizeBytes = 190_085_487L,
-        description = "Deutlich weniger Verhörer und robuster bei Hintergrundgeräuschen, braucht aber mehr Rechenzeit.",
+        description = "Weniger Verhörer als „Ausgewogen“, auch bei Hintergrundgeräuschen. Braucht am längsten.",
         needs = PhoneNeeds(memory = DeviceLimits.WHISPER_SMALL_MEMORY, triesAnyway = true)
     )
 

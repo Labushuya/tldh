@@ -27,6 +27,19 @@ The full license texts are in [licenses/](licenses) and inside the APK; the app 
 - Source: https://github.com/snakers4/silero-vad, Copyright (c) 2020-present Silero Team.
 - License: MIT, full text in [licenses/silero-vad-MIT.txt](licenses/silero-vad-MIT.txt).
 
+## transcribe.cpp with ggml (bundled in the APK)
+
+- What: the part of transcribe.cpp for Cohere Transcribe 2 and ggml for the CPU, with a small command line program from this repository (`native/cohere-cli`), cross-compiled for Android arm64-v8a and packaged as `lib/arm64-v8a/libcohere_cli.so` and `lib/arm64-v8a/libcohere_cli_dotprod.so`.
+- Changed: `native/cohere-cli/transcribe.patch` adds the probability of each token, stops when the output repeats itself and removes the other model families (`src/arch/cohere_v2/model.cpp`, `src/transcribe-arch.cpp`, `src/transcribe.cpp`).
+- Source: https://github.com/handy-computer/transcribe.cpp, commit `fcdf11ce393741db1bf7a84c9d3b6d74c6684866`, which contains ggml (from https://github.com/ggml-org/ggml, commit `2ca32666e16586ff4e8008b8c92f2e534b8e4f51` with patches), built by `scripts/build-cohere-android.sh`.
+- License: MIT ([LICENSE](https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/LICENSE), [ggml/LICENSE](https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/ggml/LICENSE)). The copyright notices of both and of the parts they name in the source (Mozilla Foundation, YaRN, torchaudio, Unicode) and the full texts are in [licenses/transcribe.cpp.txt](licenses/transcribe.cpp.txt). SLEEF (Boost Software License 1.0) and LLVM's libc++ (Apache License 2.0 with LLVM exception) ask for no notice in compiled programs. miniz and Silero VAD, which transcribe.cpp also lists, are not contained.
+
+## Cohere Transcribe 2 Nano (downloaded at runtime, not bundled)
+
+- What: `cohere-transcribe-2.0-nano-Q4_K_M.gguf`, the model by Cohere and Cohere Labs, converted and quantized for transcribe.cpp by handy-computer, downloaded on demand from https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf at revision `e964315c3683c5c767418452ccce0819f455ac11` and verified by SHA-256.
+- Original: https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano.
+- License: Apache License 2.0 according to both model cards (`license: apache-2.0`, "This model is governed by an Apache 2.0 license") and to the file itself (`general.license`), full text in [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
+
 ## whisper.cpp (bundled in the APK)
 
 - What: `whisper-cli` from whisper.cpp, cross-compiled for Android arm64-v8a and packaged as `lib/arm64-v8a/libwhisper_cli.so` and `lib/arm64-v8a/libwhisper_cli_dotprod.so`.

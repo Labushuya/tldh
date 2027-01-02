@@ -11,6 +11,7 @@ import dev.bitsbots.tldh.transcription.RecognizerExitException
 import dev.bitsbots.tldh.transcription.RecognizerOutputException
 import dev.bitsbots.tldh.transcription.RecognizerTimeoutException
 import dev.bitsbots.tldh.transcription.TestOutcome
+import dev.bitsbots.tldh.transcription.isMemoryShort
 import java.io.IOException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -56,7 +57,7 @@ object RunFailures {
                 "Zu wenig Speicherplatz" to "Auf dem Handy ist nicht genug Speicher frei, um die Sprachnachricht zu verarbeiten. Gib etwas Platz frei und versuche es dann erneut."
             causes.any { it is JobStorageException } ->
                 "Speichern nicht möglich" to "tl;dh konnte seine Arbeitsdaten nicht auf dem Handy ablegen. Prüfe den freien Speicherplatz und versuche es dann erneut."
-            causes.any { it is OutOfMemoryError } || exit?.killed == true ->
+            isMemoryShort(error) ->
                 "Erkennung abgebrochen" to "Die Erkennung wurde beendet, wahrscheinlich war der Arbeitsspeicher knapp. Schließe andere Apps und versuche es dann erneut."
             causes.any { it is RecognizerTimeoutException } ->
                 "Erkennung abgebrochen" to "Die Erkennung hat zu lange gedauert und wurde beendet. Lass tl;dh beim nächsten Versuch am besten geöffnet."
@@ -72,6 +73,10 @@ object RunFailures {
     private fun notReady(reason: PhoneNotReadyException): RunProblem {
         val mode = "„${reason.model.qualityLabel}“"
         return when {
+            reason.verdict == RunVerdict.WAIT_UNTIL_COOLER -> RunProblem(
+                "Dein Handy ist noch zu warm",
+                "tl;dh hat eine Viertelstunde gewartet, aber dein Handy ist nicht abgekühlt. Lass es eine Weile liegen, nicht in der Sonne und ohne Ladekabel, und versuche es dann erneut. Deine Sprachnachricht wartet so lange."
+            )
             reason.verdict == RunVerdict.POWER_SAVE_MODE -> RunProblem(
                 "Energiesparmodus ist an",
                 "$mode braucht viel Energie und startet im Energiesparmodus nur, wenn du es ausdrücklich willst. Deine Sprachnachricht wartet so lange."

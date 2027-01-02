@@ -15,9 +15,12 @@ enum class RecognitionEngine(
     val windowMs: Int,
     val maxThreads: Int,
     /** A window takes the same time whether it is full or not. */
-    val fixedWindow: Boolean
+    val fixedWindow: Boolean,
+    /** See [TranscriptionOutcome.mayOmitWords]. */
+    val mayOmitWords: Boolean = false
 ) {
-    TINYASR("TinyASR", 20_000, DeviceLimits.TINYASR_MAX_THREADS, fixedWindow = false),
+    TINYASR("TinyASR", 20_000, DeviceLimits.TINYASR_MAX_THREADS, fixedWindow = false, mayOmitWords = true),
+    COHERE("transcribe.cpp", 30_000, DeviceLimits.COHERE_MAX_THREADS, fixedWindow = false),
     WHISPER("whisper.cpp", 30_000, DeviceLimits.WHISPER_MAX_THREADS, fixedWindow = true)
 }
 
@@ -89,9 +92,29 @@ object TinyAsrGerman : RecognitionModel {
     override val needs = PhoneNeeds(memory = DeviceLimits.TINYASR_MEMORY, small = true)
 }
 
+/** "Genau": Cohere Transcribe 2 Nano, converted for transcribe.cpp. Only for phones of the tier "Voll". */
+object CohereNano : RecognitionModel {
+    override val id = "cohere-transcribe-2-nano"
+    override val engine = RecognitionEngine.COHERE
+    override val displayName = "Cohere Transcribe 2 Nano"
+    override val qualityLabel = "Genau"
+    override val description = "Versteht am meisten, auch undeutliche Stellen. Braucht länger als „Schnell“ und mehr Akku."
+    override val directory = "cohere-models"
+    override val files = listOf(
+        ModelFile(
+            fileName = "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+            url = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/" +
+                "e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+            sha256 = "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+            sizeBytes = 334_728_224L
+        )
+    )
+    override val needs = DeviceLimits.ACCURATE_NEEDS
+}
+
 /** All models tl;dh knows, in the order the screens list them. */
 object RecognitionModels {
-    val all: List<RecognitionModel> = listOf(TinyAsrGerman) + WhisperModelCatalog.models
+    val all: List<RecognitionModel> = listOf(TinyAsrGerman, CohereNano) + WhisperModelCatalog.models
 
     fun byId(id: String?): RecognitionModel? = all.firstOrNull { it.id == id }
 

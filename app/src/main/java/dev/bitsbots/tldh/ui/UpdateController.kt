@@ -63,10 +63,11 @@ class UpdateController(
             current = UpdateUiState.Checking
             current = try {
                 val releases = GitHubReleaseClient(repositorySlug).fetchStableReleases(newerThan = appVersion)
-                val (update, needsNewerAndroid) = StableReleaseSelector(Build.VERSION.SDK_INT).choose(appVersion, releases)
+                val (update, needsNewerAndroid, unclear) = StableReleaseSelector(Build.VERSION.SDK_INT).choose(appVersion, releases)
                 when {
                     update != null -> UpdateUiState.Available(update)
                     needsNewerAndroid != null -> UpdateUiState.NeedsNewerAndroid(needsNewerAndroid)
+                    unclear -> UpdateUiState.Error("Eine neuere Version ließ sich gerade nicht prüfen. Versuche es später noch einmal.")
                     else -> UpdateUiState.UpToDate
                 }
             } catch (cancelled: CancellationException) {

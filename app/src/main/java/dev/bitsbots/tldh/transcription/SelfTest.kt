@@ -38,7 +38,8 @@ class SelfTest(
     private val sentence: () -> InputStream,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
-    suspend fun run(engine: RecognitionEngine, recognizer: SpeechRecognizer, modelFiles: List<File>, threads: Int, limitMs: Long): TestResult =
+    /** Null without a verdict: memory ran out, and that is not the recognition's fault. */
+    suspend fun run(engine: RecognitionEngine, recognizer: SpeechRecognizer, modelFiles: List<File>, threads: Int, limitMs: Long): TestResult? =
         withContext(Dispatchers.IO) {
             try {
                 dir.mkdirs()
@@ -57,9 +58,13 @@ class SelfTest(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 Log.w(TAG, "Self-test ended with an error: ${error.javaClass.simpleName}")
-                TestResult(TestOutcome.CRASHED)
+                when {
+                    isMemoryShort(error) -> null
+                    error is Exception -> TestResult(TestOutcome.CRASHED)
+                    else -> throw error
+                }
             } finally {
                 dir.deleteRecursively()
             }

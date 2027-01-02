@@ -47,7 +47,8 @@ class RuleBasedSummaryEngine {
         ) + listOfNotNull(
             transcription.gaps.takeIf { it.isNotEmpty() }?.let { gaps ->
                 "Gesprochen, aber ohne Text: ${gaps.size} (zusammen ${(gaps.sumOf { it.durationMs } + 500) / 1000} s)"
-            }
+            },
+            transcription.possibleGaps.takeIf { it.isNotEmpty() }?.let { "Vielleicht fehlt etwas: ${it.size} kurze ${if (it.size == 1) "Stelle" else "Stellen"}" }
         ) + transcription.performance
 
         return AudioSummary(

@@ -2,6 +2,7 @@ package dev.bitsbots.tldh.device
 
 import android.app.ActivityManager
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.PowerManager
 import kotlinx.coroutines.channels.awaitClose
@@ -45,10 +46,11 @@ data class PhoneState(
     val powerSaveMode: Boolean
 )
 
-/** Reads hardware and current state. Needs no permission and no network. */
+/** Reads hardware and current state. Needs no permission that Android asks the user for, and no network. */
 class Phone(context: Context) {
     private val activityManager = context.getSystemService(ActivityManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
 
     val hardware = Hardware(
         totalRam = memory().totalMem,
@@ -68,6 +70,9 @@ class Phone(context: Context) {
             powerSaveMode = power.isPowerSaveMode
         )
     }
+
+    /** Mobile data, a hotspot, or a Wi-Fi the user has marked as limited. */
+    val onMeteredNetwork: Boolean get() = connectivity.activeNetwork != null && connectivity.isActiveNetworkMetered
 
     /** Returns once the phone is no longer hot, at once if it is not. */
     suspend fun awaitNotHot() {

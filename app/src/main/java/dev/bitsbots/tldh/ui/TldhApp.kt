@@ -34,11 +34,13 @@ import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.share.SharedAudio
 import dev.bitsbots.tldh.transcription.TinyAsrGerman
 import dev.bitsbots.tldh.transcription.downloadLabel
+import dev.bitsbots.tldh.transcription.megabytes
 import dev.bitsbots.tldh.ui.screens.ConfirmDialog
 import dev.bitsbots.tldh.ui.screens.ErrorScreen
 import dev.bitsbots.tldh.ui.screens.InterruptedScreen
 import dev.bitsbots.tldh.ui.screens.PhoneInfo
 import dev.bitsbots.tldh.ui.screens.ProcessingScreen
+import dev.bitsbots.tldh.ui.screens.QuickInstead
 import dev.bitsbots.tldh.ui.screens.QuickOffer
 import dev.bitsbots.tldh.ui.screens.RecognitionStatus
 import dev.bitsbots.tldh.ui.screens.ResultScreen
@@ -170,6 +172,18 @@ fun TldhApp(
         )
     }
 
+    models.meteredQuestion?.let { question ->
+        ConfirmDialog(
+            title = "Ohne WLAN laden?",
+            text = "„${question.spec.qualityLabel}“ lädt ${megabytes(question.bytes)}. Dein Handy nutzt mobile Daten oder einen Hotspot, das kann dein Datenvolumen verbrauchen.",
+            confirm = "Trotzdem laden",
+            dismiss = "Nicht jetzt",
+            onConfirm = { engine.downloadModel(question.spec, meteredAllowed = true) },
+            onDismiss = { engine.declineMetered() },
+            confirmColor = TldhColors.Text
+        )
+    }
+
     // While the user has to decide about an interrupted voice note, back only leaves the app:
     // nothing is discarded by a gesture.
     BackHandler(enabled = showSettings || (flow !is TldhUiState.Idle && flow !is TldhUiState.Interrupted)) {
@@ -227,8 +241,15 @@ fun TldhApp(
             Screen.Settings -> SettingsScreen(
                 models = models,
                 onSelectModel = { spec -> if (spec in models.installed) engine.activateModel(spec) else engine.downloadModel(spec) },
+                onCancelDownload = { engine.cancelDownload() },
                 onDeleteModels = { engine.deleteModels(it) },
-                phone = PhoneInfo(engine.phoneTier, engine.phoneRamGb, readNotes = { engine.phoneNotes() }, onMeasure = { engine.measureSpeed() }),
+                phone = PhoneInfo(
+                    engine.phoneTier,
+                    engine.phoneRamGb,
+                    readNotes = { engine.phoneNotes() },
+                    onMeasure = { engine.measureSpeed() },
+                    onAskAgain = { engine.askAboutMemoryAgain(it) }
+                ),
                 autoThreads = engine.autoThreads((models.active ?: models.recommended).engine),
                 threadChoice = threadChoice,
                 onThreadChoice = { engine.setThreadChoice(it) },
@@ -250,7 +271,8 @@ fun TldhApp(
                 TldhUiState.Idle -> StartScreen(
                     recognition = recognition,
                     quickOffer = quickOffer,
-                    failedTest = models.failed.firstNotNullOfOrNull { model -> models.tests[model]?.let { RunFailures.testVerdict(model, it.outcome) } },
+                    // Only what the next voice note would run with. Others say so in the settings.
+                    failedTest = models.active?.takeIf { it in models.failed }?.let { model -> models.tests[model]?.let { RunFailures.testVerdict(model, it.outcome) } },
                     toast = toast,
                     onOpenFile = { openFile() },
                     onOpenSettings = { showSettings = true }
@@ -259,6 +281,7 @@ fun TldhApp(
                     models = models,
                     onDownload = { spec -> engine.downloadModel(spec) },
                     onUseInstalled = { spec -> engine.useInstalledModel(spec) },
+                    onCancelDownload = { engine.cancelDownload() },
                     onClose = { confirmDiscard = true }
                 )
                 is TldhUiState.ChooseRecognition -> SetupScreen(
@@ -267,6 +290,7 @@ fun TldhApp(
                     triedWith = state.interrupted.triedWith,
                     onDownload = { spec -> engine.downloadModel(spec) },
                     onUseInstalled = { spec -> engine.useInstalledModel(spec) },
+                    onCancelDownload = { engine.cancelDownload() },
                     onClose = { engine.closeChoice() }
                 )
                 is TldhUiState.Processing -> ProcessingScreen(
@@ -301,6 +325,9 @@ fun TldhApp(
                     reloadSize = state.triedWith?.takeIf { state.damaged }?.downloadLabel,
                     onRetry = { if (state.damaged) engine.reloadRecognition() else engine.retryInterrupted() },
                     onTryAnyway = { engine.tryAnyway() }.takeIf { state.mayInsist },
+                    quickInstead = TinyAsrGerman.takeIf { state.quickInstead }?.let { quick ->
+                        QuickInstead(downloadSize = quick.downloadLabel.takeIf { quick !in models.installed }, onUse = { engine.continueWithQuick() })
+                    },
                     onChooseOther = { engine.chooseOtherRecognition() }.takeIf { state.triedWith != null && models.offered.any { it != state.triedWith } },
                     onDiscard = { engine.discardInterrupted() }
                 )

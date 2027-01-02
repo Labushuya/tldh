@@ -1,10 +1,11 @@
-// Stands in for whisper-cli and tinyasr-cli in engine tests on Windows. fake-whisper.sh does the same elsewhere.
+// Stands in for whisper-cli, tinyasr-cli and cohere-cli in engine tests on Windows. fake-whisper.sh does the same elsewhere.
 using System; using System.IO; using System.Threading;
 // Needed for paths over 260 characters: test folders contain the test's name.
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 class FakeWhisper {
   static int Main(string[] args) {
-    string dir = Path.GetDirectoryName(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName);
+    string program = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+    string dir = Path.GetDirectoryName(program);
     // Windows cannot rename a folder that is some process's working directory; Android can.
     Directory.SetCurrentDirectory(dir);
     string mode = File.ReadAllText(Path.Combine(dir, "mode.txt")).Trim();
@@ -13,7 +14,7 @@ class FakeWhisper {
       if (args[i] == "-of") outBase = @"\\?\" + args[i + 1];
       if (args[i] == "--pcm") pcm = args[i + 1];
     }
-    if (pcm != null) return TinyAsr(dir, mode, pcm);
+    if (pcm != null) return Lines(dir, Path.GetFileName(program).Contains("cohere") ? "cohere" : "tinyasr", mode, pcm);
     File.AppendAllText(Path.Combine(dir, "runs.txt"), outBase + "\n");
     Console.Error.WriteLine("whisper_print_progress_callback: progress =  50%");
     Console.WriteLine("[00:00:00.000 --> 00:00:01.000]  Hallo Welt"); Console.Out.Flush();
@@ -27,19 +28,20 @@ class FakeWhisper {
     if (mode == "block-state") Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(outBase), "state.json.tmp"));
     return 0;
   }
-  // tinyasr-cli: prints the lines the test has prepared; "hold" waits after the first one.
-  static int TinyAsr(string dir, string mode, string pcm) {
-    File.AppendAllText(Path.Combine(dir, "runs.txt"), "tinyasr " + pcm + "\n");
+  // tinyasr-cli and cohere-cli: print the lines the test has prepared; "hold" waits after each one.
+  static int Lines(string dir, string name, string mode, string pcm) {
+    File.AppendAllText(Path.Combine(dir, "runs.txt"), name + " " + pcm + "\n");
     Stream stdout = Console.OpenStandardOutput();
     // The app's own test sentence is understood, unless a test says otherwise.
-    string lines = pcm.Contains("self-test") ? "tinyasr-self-test.txt" : "tinyasr-output.txt";
+    string lines = name + (pcm.Contains("self-test") ? "-self-test.txt" : "-output.txt");
     foreach (string line in File.ReadAllLines(Path.Combine(dir, lines))) {
       byte[] bytes = new System.Text.UTF8Encoding(false).GetBytes(line + "\n");
       stdout.Write(bytes, 0, bytes.Length); stdout.Flush();
       if (mode == "hold") WaitForRelease(dir);
     }
     if (mode == "killed") return 137;
-    File.WriteAllText(Path.Combine(dir, "tinyasr-ended"), "ended");
+    if (mode == "crashed") return 139;
+    File.WriteAllText(Path.Combine(dir, name + "-ended"), "ended");
     return 0;
   }
   static void WaitForRelease(string dir) {

@@ -17,6 +17,7 @@ PcmAudioPreparer (MediaCodec decode → 16 kHz mono PCM16) → WaveformSampler (
   ↓
 SpeechRecognizer (a child process per run, see below)
   ├─ TinyAsrTranscriber ("Schnell": tinyasr-cli, one JSON line per piece of speech, second try for places it left out)
+  ├─ CohereTranscriber ("Genau": cohere-cli, the same output per piece of up to 30 s; phones of the tier "Voll" only)
   └─ WhisperCliTranscriber (whisper-cli; WhisperJsonParser → WordAssembler)
   ↓
 words with times and probabilities
@@ -47,15 +48,15 @@ Close result → job folder removed (retire, then delete) → Start with confirm
 - Ending a job renames its folder on the main thread (it must be off the list before anything else happens) and deletes the files on `Dispatchers.IO`.
 - `state.json` holds the id of the model a run was started with (`modelId`, missing in older files). A restart continues with that one; if it was deleted, the setup asks (`NeedsModel`) instead of failing.
 - A `state.json` that is held by something else for a moment is read (and replaced) again for a quarter of a second. If it stays unreadable, the app asks ("Gerade nicht lesbar") and deletes nothing; only what has been lying there for a day is removed.
-- Each whisper run uses its own file names, so a child process that outlived the app cannot write into the run that continues the job. TinyASR writes no files. `JobStore.removeRunFiles` removes what a dead run left before any recognizer starts.
+- Each whisper run uses its own file names, so a child process that outlived the app cannot write into the run that continues the job. TinyASR and Cohere Transcribe write no files. `JobStore.removeRunFiles` removes what a dead run left before any recognizer starts.
 
 ### Recognizers and models
 
 - `SpeechRecognizer` (transcription/SpeechRecognizer.kt) turns the working copy into words with times and probabilities. It keeps no state, gets everything in a `RecognitionRequest` and reports progress through a `RecognitionListener`; `CliProcess` runs the child process, its time limit and its end on cancel. The engine, the job state and the screens only know `RecognitionEngine` and `RecognitionModel`.
 - To add a recognizer: an entry in `RecognitionEngine`, an implementation in `Recognizers.locate` and its models in `RecognitionModels`.
-- `RecognitionModelStore` downloads a model's files one by one: size and SHA-256 are checked before and after unpacking, a file gets its final name only when it is complete, and the next try loads only what is missing.
+- `RecognitionModelStore` downloads a model's files one by one: size and SHA-256 are checked before and after unpacking, a file gets its final name only when it is complete, and the next try loads only what is missing. A file that is not packed (Cohere Transcribe, Whisper) goes on in the middle with an HTTP range request; the checksum always covers the whole file. `TldhEngine.downloadModel` asks before it loads 100 MB or more over a metered connection (`ModelUiState.meteredQuestion`).
 - The network has a thread of its own (`RecognitionModelStore.received`), because neither connecting nor reading reacts to a cancelled coroutine. Cancelling leaves that thread behind at once; it holds no file.
-- If a recognizer understands nothing or ends with an error, the checksums of its model files are compared again. Damaged files are deleted, and the app offers to load them again. A run that Android ended for lack of memory (code 137) is not a reason to check.
+- If a recognizer understands nothing or ends with an error, the checksums of its model files are compared again. Damaged files are deleted, and the app offers to load them again. A run that Android ended for lack of memory (code 137) is not a reason to check, and a file that cannot be read at the moment is not taken for damaged.
 - Files of a model that is not complete count as used storage and can be deleted in the settings.
 - Output that is cut off or unreadable is a failed run, never a shortened transcript. A word without a probability counts as unsure.
 - `RecognitionResult.speech` is optional: where the recognizer's own voice detection hears speech. `SpeechGaps` uses it if it is there and works without it.
@@ -65,20 +66,34 @@ Close result → job folder removed (retire, then delete) → Start with confirm
 
 tl;dh goes by what is free at the moment, not by the data sheet. All limits are in `device/DeviceLimits.kt`, each with its reason; the rules in `device/RunCheck.kt` are pure functions, `device/Phone.kt` reads the values.
 
-- **Tier** from the hardware alone: "Voll" from 6 GB on, 64-bit and not marked as a low-memory device, otherwise "Basis". A recognition can ask for "Voll" (`PhoneNeeds.fullTier`). None does yet; the check is there for a later, larger one.
-- **Before every run** (`TldhEngine.phoneReady`): is there enough memory for this recognition, and is the phone cool enough? Too little memory leads to `Interrupted` and counts as no attempt. With Whisper the user can start anyway, because it was there before this check. A phone that is too hot lets the run wait and starts it by itself once it has cooled down; that is no attempt either.
-- **Threads**: the fast cores, but at least two cores stay free, and TinyASR gets no more than three. A warm phone gets half of them.
+- **Tier** from the hardware alone: "Voll" from 6 GB on, 64-bit and not marked as a low-memory device, otherwise "Basis". A recognition can ask for "Voll" (`PhoneNeeds.fullTier`); "Genau" does. On other phones it is not offered, and the settings say why.
+- **Before every run** (`TldhEngine.phoneReady`): is there enough memory for this recognition, and is the phone cool enough? Too little memory leads to `Interrupted` and counts as no attempt. With Whisper the user can start anyway, because it was there before this check; the answer is kept for that recognition (`ModelUiState.startsAnyway`), and "Schnell" is offered as the better way. In power saving mode "Genau" starts only if the user says so. A phone that is too hot lets the run wait and starts it by itself once it has cooled down; that is no attempt either. After 15 minutes the app asks instead (`DeviceLimits.HOT_WAIT_MAX_MS`), and a voice note that turns 24 hours old meanwhile is deleted. While it waits, the service holds no wake lock: a phone that sleeps cools faster. It then looks again when it wakes up.
+- **Threads**: the fast cores, but at least two cores stay free, TinyASR gets no more than three and "Genau" no more than six. A warm phone gets half of them.
 - **Priority**: on Linux each thread has its own nice value, and a new process takes over that of the thread that starts it. `CliProcess.startBehindTheApp` therefore starts recognizers from a thread of their own with nice 5. The value stays below 10, from which on older Android versions move a thread into the background group (often slow cores only). The child stays in the app's CPU group. `ChildPriorityTest` checks that on a device, and the technical details show both.
 - **One at a time**: a mutex is held while a recognizer runs, until its process has ended. Recognizers that outlived an earlier app process are ended at the start.
-- **Self-test** (`transcription/SelfTest.kt`) after loading a model: a sentence that comes with the app, three times in a row. The main words must be there, and the time gives "Dieses Handy braucht für 1 Minute Audio etwa …". If it fails, the recognition used before stays in use, and a waiting voice note asks. With a voice note waiting, the test ends after 8 seconds without a verdict, and a new voice note ends it at once. It never starts by itself: a test that took the app down is noted as failed on the next start and not repeated.
+- **Self-test** (`transcription/SelfTest.kt`) after loading a model: a sentence that comes with the app, three times in a row. The main words must be there, and the time gives "Dieses Handy braucht für 1 Minute Audio etwa …". Only after that does the new recognition replace the one in use. If it fails, a waiting voice note asks, also after a restart. Running out of memory, or being ended by Android for it (code 137), is no verdict. With a voice note waiting, the test ends after 8 seconds without a verdict, and a new voice note ends it at once. It never starts by itself: a test that took the app down is noted as failed on the next start and not repeated.
 
 A running recognizer is not paused when the phone gets hot. It would have to be stopped with SIGSTOP, and a stopped process does not notice that the app is gone. Android normally ends it together with the app, but that is not certain on every phone, and it would keep its memory.
+
+### Long recordings with "Genau"
+
+Cohere Transcribe takes at most 35 s at once. transcribe.cpp cuts longer recordings itself, in the quietest tenth of a second of the last 5 s, and recognizes each piece on its own. What it does not handle is a decoder that repeats itself: it runs to its limit of 512 tokens, and the whole recording is reported as `OUTPUT_TRUNCATED`. The program of transcribe.cpp prints what it has in that case, its Python package throws everything away.
+
+`cohere-cli` (`native/cohere-cli`) therefore cuts and recovers itself:
+
+- A piece has at most 30 s and ends in the quietest quarter of a second of its last 12 s (`pieces.h`). Pieces do not overlap, so no word comes twice, and times count from the start of the recording.
+- Only the piece at hand is in memory. A recording of 15 minutes needs as much as one of 30 s.
+- If the decoder repeats itself, or the words of a piece cannot be timed, the piece is cut in two in a pause and tried again, down to 3 s. What loops even then is left out, and the search for speech without words finds the place.
+- A piece of complete silence does not go to the model: it makes up a sentence there. Hiss, noise and tones bring no text.
+- Signs such as € have no time of their own in the model. They get the time between their neighbours (`words.h`), and no word of the text is lost.
+
+Measured on a computer with 49 free German recordings (86 minutes, compressed like voice notes): 13.3 % wrong words, against 13.6 % with the cuts of transcribe.cpp. On the 19 of them that were also given to the other recognitions: 12.4 %, TinyASR 16.0 %, Whisper small 21.1 %. The reference texts are not free of errors either, so only the differences count.
 
 ### Speech without words
 
 A recognizer can leave out what it does not understand. TinyASR's voice detection (Silero VAD) is not the reason: pieces of up to 20 s go to the model whole, and for some of them the model writes nothing at all, depending on where the piece begins. No setting avoids that (segment length 8 to 30 s, pauses, overlap, VAD thresholds, beam width, loudness: each only moved the places). Two things help:
 
-1. **Second try** (`native/tinyasr-cli`): every place between two words with at least 0.9 s of speech is recognized again on its own, greedily. Words are taken over only if there are at least four and they keep their distance to the neighbours. The text of the first run stays as it is.
+1. **Second try** (`native/tinyasr-cli`): every place between two words with at least 0.9 s of speech is recognized again on its own, greedily. Words are taken over only if there are at least four and they keep their distance to the words next to them; at the start and the end of the recording there is none. The text of the first run stays as it is.
 2. **Detection** (`transcription/SpeechGaps.kt`), the same for every recognizer: between two words, before the first and after the last it looks for at least 1.5 s of speech. Speech is what the recognizer's voice detection hears. Where that hears little, or a recognizer has none (Whisper), it is sound at most 12 dB below the recognized words that is voiced (rules out wind and noise) and changes as quickly as syllables (rules out music). Sound more than 2 s apart is looked at one by one. Nothing is reported where a recognizer gives text without word times.
 
 With the synthetic voice of `.github/smoke` (2:38 min, 386 words):
@@ -94,11 +109,13 @@ With the synthetic voice of `.github/smoke` (2:38 min, 386 words):
 - The limit of 1.5 s lets pauses, breathing and dragged word ends pass. Single words that are missing stay unnoticed.
 - Whisper spreads its word times over a segment, so something left out in the middle of a sentence can stay unnoticed.
 
+**In two degrees.** `SpeechGaps.findPossible` applies the same rule with 0.9 s instead of 1.5 s. Places that it finds besides the clear ones are only hinted at with a small mark in the transcript: they are more often a breath or a dragged word. They do not end a sentence, are not listed or copied, and do not count for the hint above the summary. In `state.json` they are `possibleGaps`.
+
 `SpeechGaps.isMuch` decides when the result says it first: 10 s or a tenth of the recording. Gaps are stored with the result in `state.json` (`gaps`, missing in older files).
 
 Glass: `Modifier.glassSource` records the scrolling content into a `GraphicsLayer`; `GlassPane` lays the opaque background color, draws that layer again with a `BlurEffect`, clipped to its shape, and adds a tint and a hairline. On Android < 12 the blurred layer is left out.
 
-`whisper-cli` is built from `whisper.cpp` source by `scripts/build-whisper-android.sh` (Gradle task `buildWhisperCli`) and packaged as `lib/arm64-v8a/libwhisper_cli*.so`, so Android extracts it into the native library dir, the one app location it may execute from. `tinyasr-cli` (source in `native/tinyasr-cli`) is built the same way by `scripts/build-tinyasr-android.sh` (Gradle task `buildTinyasrCli`) as `libtinyasr_cli.so`, aligned for 16 KB memory pages; CI checks that with `scripts/check-tinyasr-in-apk.py`.
+`whisper-cli` is built from `whisper.cpp` source by `scripts/build-whisper-android.sh` (Gradle task `buildWhisperCli`) and packaged as `lib/arm64-v8a/libwhisper_cli*.so`, so Android extracts it into the native library dir, the one app location it may execute from. `tinyasr-cli` (source in `native/tinyasr-cli`) is built the same way by `scripts/build-tinyasr-android.sh` (Gradle task `buildTinyasrCli`) as `libtinyasr_cli.so`, aligned for 16 KB memory pages. `cohere-cli` (`native/cohere-cli`, Gradle task `buildCohereCli`, `scripts/build-cohere-android.sh`) is transcribe.cpp at a pinned commit, reduced to the one model family and ggml's CPU part: 2 MB per variant; the library's own program with everything in it has 56 MB. There are two variants as with whisper-cli, for any arm64 phone and with dotprod and fp16; `CohereTranscriber.locate` takes the second one only if /proc/cpuinfo lists these features for every core. CI checks both with `scripts/check-recognizers-in-apk.py`.
 
 ## Target architecture
 
@@ -111,7 +128,7 @@ AudioIngestor
   ↓
 AudioDecoder / Normalizer
   ↓
-TinyASR or whisper.cpp transcription (child process)
+TinyASR, Cohere Transcribe or whisper.cpp transcription (child process)
   ↓
 Local Summarizer
   ↓

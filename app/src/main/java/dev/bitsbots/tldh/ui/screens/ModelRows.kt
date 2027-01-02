@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.ui.ModelUiState
+import dev.bitsbots.tldh.ui.components.GhostButton
 import dev.bitsbots.tldh.ui.components.GroupDivider
 import dev.bitsbots.tldh.ui.components.Pill
 import dev.bitsbots.tldh.ui.components.RadioRow
@@ -25,6 +26,7 @@ fun ModelOptions(
     models: ModelUiState,
     selected: RecognitionModel?,
     onSelect: (RecognitionModel) -> Unit,
+    onCancelDownload: () -> Unit,
     statusFor: (RecognitionModel) -> Pair<String, Boolean>
 ) {
     Column(Modifier.selectableGroup()) {
@@ -51,6 +53,7 @@ fun ModelOptions(
                         modifier = Modifier.padding(top = 2.dp)
                     )
                     LinearProgress(download.progress, Modifier.padding(top = 6.dp))
+                    GhostButton(text = "Abbrechen", onClick = onCancelDownload)
                 } else {
                     val (status, positive) = statusFor(spec)
                     Text(

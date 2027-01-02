@@ -8,6 +8,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,7 +51,7 @@ class SelfTestTest {
         }
         // Three times 3.69 s and half a second of silence.
         assertEquals(12_570.0, audioMs.toDouble(), 5.0)
-        assertEquals(TestOutcome.PASSED, result.outcome)
+        assertEquals(TestOutcome.PASSED, result!!.outcome)
         assertEquals(300 + 900 * 60_000 / audioMs, result.msPerMinute)
         assertFalse("Nothing stays behind", dir.exists())
     }
@@ -59,7 +60,7 @@ class SelfTestTest {
     fun whisperIsMeasuredByTheWindowsItWorksOn() {
         val result = run(RecognitionEngine.WHISPER) { _, _ -> now += 7_000; sentence }
         // 12.6 s take as long as 30 s, so a minute takes twice that.
-        assertEquals(14_000L, result.msPerMinute)
+        assertEquals(14_000L, result!!.msPerMinute)
         assertEquals(21_000L, SelfTest.msPerMinute(RecognitionEngine.WHISPER, audioMs = 31_000, loadMs = 1_000, workMs = 20_000))
     }
 
@@ -79,8 +80,8 @@ class SelfTestTest {
 
     @Test
     fun oneMisheardWordIsFineTwoAreNot() {
-        assertEquals(TestOutcome.PASSED, run { _, _ -> "er schrieb Geschichten wunderbare Geschichten zu ihren Bilder" }.outcome)
-        assertEquals(TestOutcome.WRONG, run { _, _ -> "Er schrieb Gedichte, wunderbar zu ihren Bildern." }.outcome)
+        assertEquals(TestOutcome.PASSED, run { _, _ -> "er schrieb Geschichten wunderbare Geschichten zu ihren Bilder" }?.outcome)
+        assertEquals(TestOutcome.WRONG, run { _, _ -> "Er schrieb Gedichte, wunderbar zu ihren Bildern." }?.outcome)
         assertEquals(TestResult(TestOutcome.WRONG), run { _, _ -> "" })
     }
 
@@ -88,6 +89,18 @@ class SelfTestTest {
     fun anErrorOfTheRecognizerIsACrash() {
         listOf(RecognizerExitException(139, "x"), RecognizerOutputException("x"), IOException("cannot run program")).forEach { error ->
             assertEquals(TestResult(TestOutcome.CRASHED), run { _, _ -> throw error })
+            assertFalse(dir.exists())
+        }
+    }
+
+    @Test
+    fun runningOutOfMemoryIsNoVerdict() {
+        listOf(
+            RecognizerExitException(137, "x"),
+            OutOfMemoryError("x"),
+            IOException("Cannot run program \"fake\": error=12, Cannot allocate memory", IOException("error=12, Cannot allocate memory"))
+        ).forEach { error ->
+            assertNull("$error", run { _, _ -> throw error })
             assertFalse(dir.exists())
         }
     }

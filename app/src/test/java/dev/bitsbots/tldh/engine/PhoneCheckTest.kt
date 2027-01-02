@@ -1,5 +1,7 @@
 package dev.bitsbots.tldh.engine
 
+import android.content.Intent
+import android.os.Looper
 import android.os.PowerManager.THERMAL_STATUS_LIGHT
 import android.os.PowerManager.THERMAL_STATUS_MODERATE
 import android.os.PowerManager.THERMAL_STATUS_SEVERE
@@ -17,8 +19,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowPowerManager
+import java.util.concurrent.TimeUnit
 
 /** The real engine on a phone that is short of memory, hot, saving power, or has just got a new recognition. */
 @RunWith(RobolectricTestRunner::class)
@@ -74,6 +80,45 @@ class PhoneCheckTest : EngineTestBase() {
         awaitState<TldhUiState.Interrupted>()
         engine.tryAnyway()
         assertEquals("Hallo Welt", awaitState<TldhUiState.Result>().transcription.transcript)
+    }
+
+    /** On a phone with 3 or 4 GB it would otherwise ask for every voice note. */
+    @Test
+    fun startingAnywayIsKeptForThisRecognitionUntilItIsTakenBack() {
+        phone(ramGb = 3.6, freeMb = 1_200)
+        share(voiceNote())
+        awaitState<TldhUiState.Interrupted>()
+        engine.tryAnyway()
+        awaitState<TldhUiState.Result>()
+        assertEquals(setOf(WhisperModelCatalog.base), engine.models.value.startsAnyway)
+        assertEquals("Nothing is in the way any more", emptyList<String>(), engine.phoneNotes())
+
+        killProcess()
+        share(voiceNote())
+        await("second voice note without a question") { runs().size == 2 && state is TldhUiState.Result }
+
+        engine.askAboutMemoryAgain(WhisperModelCatalog.base)
+        share(voiceNote())
+        awaitState<TldhUiState.Interrupted>()
+        killProcess()
+        assertEquals(emptySet<Any>(), engine.models.value.startsAnyway)
+    }
+
+    @Test
+    fun onAPhoneWithLittleMemoryQuickIsOfferedAsTheBetterWay() {
+        phone(ramGb = 3.6, freeMb = 1_200)
+        share(voiceNote())
+        assertTrue(awaitState<TldhUiState.Interrupted>().quickInstead)
+        // In the place of the download: the files are there when it looks for what is missing.
+        installModel(TinyAsrGerman)
+        engine.continueWithQuick()
+        assertEquals("TinyASR", awaitState<TldhUiState.Result>().transcription.engine)
+        assertEquals(TinyAsrGerman, engine.models.value.active)
+
+        // With "Schnell" in use there is nothing better to offer.
+        phone(ramGb = 3.6, freeMb = 1_200, lowMemory = true)
+        share(voiceNote())
+        assertFalse(awaitState<TldhUiState.Interrupted>().quickInstead)
     }
 
     @Test
@@ -139,6 +184,81 @@ class PhoneCheckTest : EngineTestBase() {
         settle()
         assertEquals(emptyList<String>(), runs())
         assertEquals(TldhUiState.Idle, state)
+    }
+
+    /** One step, not many small ones: the clock of the test moves on at once. */
+    private fun waitMinutes(minutes: Long) = shadowOf(Looper.getMainLooper()).idleFor(minutes, TimeUnit.MINUTES)
+
+    private fun awaitCooling() {
+        await("waiting for the phone to cool down") { cooling() }
+        await("waiting is not counted") { onDisk().attempts == 0 }
+    }
+
+    @Test
+    fun aPhoneThatStaysHotAsksAfterAQuarterOfAnHour() {
+        phone(heat = THERMAL_STATUS_SEVERE)
+        share(voiceNote())
+        awaitCooling()
+        waitMinutes(13)
+        settle(100)
+        assertTrue(cooling())
+        waitMinutes(3)
+        val question = awaitState<TldhUiState.Interrupted>()
+        assertEquals("Dein Handy ist noch zu warm", question.problem.headline)
+        assertTrue(question.mayInsist)
+        assertNull("Another recognition would not help", question.triedWith)
+        assertEquals(0, onDisk().attempts)
+        assertNull("The service has nothing to do", engine.currentWork())
+
+        // "Erneut versuchen" waits once more.
+        engine.retryInterrupted()
+        awaitCooling()
+        assertEquals(emptyList<String>(), runs())
+        waitMinutes(16)
+        awaitState<TldhUiState.Interrupted>()
+        engine.tryAnyway()
+        awaitState<TldhUiState.Result>()
+        assertEquals(1, runs().size)
+        assertEquals(1, onDisk().attempts)
+        assertEquals("Only memory is kept for the next time", emptySet<Any>(), engine.models.value.startsAnyway)
+        share(voiceNote())
+        await("the next voice note waits again") { cooling() }
+    }
+
+    @Test
+    fun aVoiceNoteThatWaitsForAHotPhoneEndsAfter24HoursToo() {
+        listOf(true, false).forEach { userComesBack ->
+            phone(heat = THERMAL_STATUS_SEVERE)
+            val job = storedJob(JobStatus.READY, createdAtMs = System.currentTimeMillis() - DAY_MS + 3_000)
+            await("waiting for the phone to cool down") { cooling() }
+            await("24 hours") { System.currentTimeMillis() - job.createdAtMs >= DAY_MS }
+            if (userComesBack) engine.onVisible() else waitMinutes(1)
+            await("start") { state == TldhUiState.Idle }
+            assertEquals(TldhEngine.TOAST_EXPIRED, engine.toast.value)
+            awaitNoJobFiles()
+            assertEquals(emptyList<String>(), runs())
+            killProcess()
+        }
+    }
+
+    @Test
+    fun whileWaitingForAHotPhoneTheProcessorMaySleep() {
+        phone(heat = THERMAL_STATUS_SEVERE)
+        share(voiceNote())
+        await("waiting for the phone to cool down") { cooling() }
+        val service = Robolectric.buildService(TldhWorkService::class.java, Intent(app, TldhWorkService::class.java)).create()
+        val wakeLock = ShadowPowerManager.getLatestWakeLock()
+        service.startCommand(0, 1)
+        assertFalse(wakeLock.isHeld)
+
+        whisper("hold")
+        phone()
+        await("whisper running") { runs().size == 1 }
+        await("wake lock") { wakeLock.isHeld }
+        releaseWhisper()
+        awaitState<TldhUiState.Result>()
+        service.destroy()
+        assertFalse(wakeLock.isHeld)
     }
 
     @Test
@@ -212,11 +332,41 @@ class PhoneCheckTest : EngineTestBase() {
     fun afterAFailedTestTheUserCanStillInsistOnTheRecognition() {
         storedJob(JobStatus.READY, modelId = TinyAsrGerman.id)
         await("setup") { state == TldhUiState.NeedsModel }
-        whisper("killed")
+        whisper("crashed")
         loadQuick()
         awaitState<TldhUiState.Interrupted>()
         assertEquals(TestResult(TestOutcome.CRASHED), engine.models.value.tests[TinyAsrGerman])
         whisper("ok")
+        engine.retryInterrupted()
+        assertEquals("TinyASR", awaitState<TldhUiState.Result>().transcription.engine)
+    }
+
+    @Test
+    fun aTestEndedByAndroidIsNoVerdictAndTheRecognitionIsUsed() {
+        whisper("killed")
+        loadQuick()
+        await("loaded") { engine.models.value.active == TinyAsrGerman && !engine.models.value.busy }
+        assertEquals(1, runs().size)
+        assertEquals(emptyMap<Any, Any>(), engine.models.value.tests)
+        assertNull(engine.models.value.error)
+    }
+
+    @Test
+    fun afterAFailedTestTheVoiceNoteDoesNotStartWithThatRecognitionOnItsOwn() {
+        removeModel()
+        storedJob(JobStatus.READY)
+        await("setup") { state == TldhUiState.NeedsModel }
+        selfTestOutput(QUICK_WORDS, QUICK_DONE)
+        loadQuick()
+        awaitState<TldhUiState.Interrupted>()
+        await("question stored") { onDisk().modelId == TinyAsrGerman.id }
+        killProcess()
+        val question = awaitState<TldhUiState.Interrupted>()
+        assertEquals("Test nicht bestanden", question.problem.headline)
+        assertEquals(TinyAsrGerman, question.triedWith)
+        settle()
+        assertEquals("the test only", 1, runs().size)
+
         engine.retryInterrupted()
         assertEquals("TinyASR", awaitState<TldhUiState.Result>().transcription.engine)
     }
@@ -252,9 +402,29 @@ class PhoneCheckTest : EngineTestBase() {
 
         whisper("ok")
         assertEquals(TestResult(TestOutcome.CRASHED), engine.models.value.tests[TinyAsrGerman])
-        assertEquals("The voice note goes on", "TinyASR", awaitState<TldhUiState.Result>().transcription.engine)
+        assertEquals("Test nicht bestanden", awaitState<TldhUiState.Interrupted>().problem.headline)
+        settle()
+        assertEquals("Nothing runs on its own", 1, runs().size)
+        engine.retryInterrupted()
+        assertEquals("TinyASR", awaitState<TldhUiState.Result>().transcription.engine)
         assertEquals("the broken test and the voice note", 2, runs().size)
         assertEquals("It has worked now, but was not measured", TestResult(TestOutcome.PASSED), engine.models.value.tests[TinyAsrGerman])
+    }
+
+    /** The recognition that took the app down must not be the one it starts with next. */
+    @Test
+    fun anAppThatDiesDuringTheTestKeepsTheEarlierRecognition() {
+        assertEquals(WhisperModelCatalog.base, engine.models.value.active)
+        whisper("hold")
+        loadQuick()
+        await("test") { runs().size == 1 }
+        assertEquals(WhisperModelCatalog.base, engine.models.value.active)
+        killProcess()
+        whisper("ok")
+        assertEquals(WhisperModelCatalog.base, engine.models.value.active)
+        assertTrue(TinyAsrGerman in engine.models.value.installed)
+        share(voiceNote())
+        assertEquals("whisper.cpp", awaitState<TldhUiState.Result>().transcription.engine)
     }
 
     @Test

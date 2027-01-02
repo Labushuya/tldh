@@ -14,9 +14,11 @@ Network access is only used when the user explicitly taps `Prüfen` or `Laden` f
 
 The model download:
 
-- fetches the files of the chosen model from a pinned Hugging Face revision: `fr-de.tzf.gz` and `silero_vad.onnx.gz` (TinyASR), `ggml-base-q5_1.bin` or `ggml-small-q5_1.bin` (Whisper)
+- fetches the files of the chosen model from a pinned Hugging Face revision: `fr-de.tzf.gz` and `silero_vad.onnx.gz` (TinyASR), `cohere-transcribe-2.0-nano-Q4_K_M.gguf` (Cohere Transcribe), `ggml-base-q5_1.bin` or `ggml-small-q5_1.bin` (Whisper)
 - verifies size and SHA-256 before the model is used, for packed files before and after unpacking
-- stores the model in app-private storage (`files/tinyasr-models`, `files/whisper-models`), outside the job folders
+- stores the model in app-private storage (`files/tinyasr-models`, `files/cohere-models`, `files/whisper-models`), outside the job folders
+- keeps what has arrived of a large model when it is interrupted or cancelled, so the next try goes on from there; the settings show its size and delete it on request
+- asks first if the connection is metered (mobile data, a hotspot) and 100 MB or more are missing. For that the app asks Android whether the connection is metered (permission `ACCESS_NETWORK_STATE`, which Android grants without a question); the answer is not stored
 - sends nothing about the user or a voice note; like any download it shows the server the phone's IP address
 
 Audio is never uploaded. Transcription runs entirely on the device.
@@ -34,7 +36,7 @@ There is no analytics, telemetry, account system or cloud audio processing.
 
 ## Job data (one voice note)
 
-A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, the recognition used, transcript with word times and confidences, the times at which speech was not understood, technical details). TinyASR reads the working copy directly and writes no files.
+A shared or opened voice note becomes a job: one folder `noBackupFilesDir/jobs/<uuid>/` in the app's private storage. It holds a working copy of the audio (16 kHz mono PCM, used for transcription and for replaying a word), whisper's temporary files and `state.json` (status, the recognition used, transcript with word times and confidences, the times at which speech was not understood or something may be missing, technical details). TinyASR and Cohere Transcribe read the working copy directly and write no files.
 
 - The original audio is only read. It is never copied in full to a shared location, never modified and never deleted by tl;dh. This holds for files from a messenger's media folder too; tl;dh has no permission to write there.
 - Nothing is sent anywhere. The job is processed on the device only.
@@ -65,7 +67,7 @@ Hard process kills can bypass Android lifecycle callbacks. Therefore the start-u
 
 All deletion of voice-note data (working copies, whisper's temporary files, job states, and the session folders of earlier versions) goes through one function. It only deletes paths inside the app's own job folders, refuses `..` in paths and refuses any symbolic link on the way or as the target. Links inside a job folder are removed as links and never followed.
 
-Recognition models (`files/tinyasr-models`, `files/whisper-models`) and update downloads (`cache/updates`) contain nothing from voice notes and are deleted by their own code, each only its own files.
+Recognition models (`files/tinyasr-models`, `files/cohere-models`, `files/whisper-models`) and update downloads (`cache/updates`) contain nothing from voice notes and are deleted by their own code, each only its own files.
 
 ## Background work and notifications
 
@@ -75,7 +77,7 @@ When a summary finishes while tl;dh is not visible, it posts a "Zusammenfassung 
 
 While a voice note is recognized, tl;dh notes every 2 seconds whether the display is on, whether the app is visible, which CPU cores the recognition uses and how fast the core clusters clock. It reads only its own process entries in `/proc` and the public cpufreq values, needs no permission and records nothing about other apps. The numbers are shown under "Technische Details" of the result and are deleted with the session; nothing is sent anywhere.
 
-Before each run tl;dh asks Android how much memory is free, how warm the phone is and whether power saving mode is on, to decide whether the recognition may start and with how many threads. These values need no permission, are not stored and are not sent anywhere.
+Before each run tl;dh asks Android how much memory is free, how warm the phone is and whether power saving mode is on, to decide whether the recognition may start and with how many threads. These values need no permission, are not stored and are not sent anywhere. Only your answer "Trotzdem versuchen" to too little memory is kept in the app's settings, per recognition, until you take it back or delete the model.
 
 If battery use is set to "restricted" or notifications are off, the settings and the processing screen say so and link to the system page where it can be changed. tl;dh does not ask for an exemption from battery optimization.
 

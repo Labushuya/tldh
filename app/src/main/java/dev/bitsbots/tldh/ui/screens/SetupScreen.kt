@@ -61,6 +61,7 @@ fun SetupScreen(
     models: ModelUiState,
     onDownload: (RecognitionModel) -> Unit,
     onUseInstalled: (RecognitionModel) -> Unit,
+    onCancelDownload: () -> Unit,
     onClose: () -> Unit,
     reason: SetupReason? = null,
     triedWith: RecognitionModel? = null
@@ -154,6 +155,7 @@ fun SetupScreen(
                         models = choice,
                         selected = download?.spec ?: models.testing ?: selected,
                         onSelect = { selectedId = it.id },
+                        onCancelDownload = onCancelDownload,
                         statusFor = { spec ->
                             when {
                                 spec in models.failed -> "Geladen · Test nicht bestanden" to false
@@ -212,6 +214,9 @@ fun ErrorScreen(title: String, message: String, onOpenFile: () -> Unit, onClose:
     }
 }
 
+/** "Schnell" as the better way on a phone with little memory; [downloadSize] is set if it has to be loaded first. */
+class QuickInstead(val downloadSize: String?, val onUse: () -> Unit)
+
 /**
  * The voice note is still there, but [problem] stopped it. Nothing restarts on its own: the user
  * chooses between a retry, another recognition and discarding the note. Only the button discards, so there
@@ -219,6 +224,7 @@ fun ErrorScreen(title: String, message: String, onOpenFile: () -> Unit, onClose:
  *
  * @param reloadSize set if a retry needs the recognition to be loaded again first.
  * @param onTryAnyway set if the phone is short of something and the user may decide.
+ * @param quickInstead set if "Schnell" is the better way; it then takes the place of the other recognitions.
  * @param onChooseOther null if there is no other recognition or it would not help.
  */
 @Composable
@@ -229,6 +235,7 @@ fun InterruptedScreen(
     onDiscard: () -> Unit,
     reloadSize: String? = null,
     onTryAnyway: (() -> Unit)? = null,
+    quickInstead: QuickInstead? = null,
     onChooseOther: (() -> Unit)? = null
 ) {
     GlassScaffold(
@@ -240,13 +247,20 @@ fun InterruptedScreen(
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (reloadSize != null) {
-                    PrimaryButton(text = "Neu laden · $reloadSize", icon = TldhIcons.Download, onClick = onRetry)
-                } else {
-                    PrimaryButton(text = "Erneut versuchen", onClick = onRetry)
+                when {
+                    quickInstead != null -> {
+                        PrimaryButton(
+                            text = if (quickInstead.downloadSize == null) "Mit „Schnell“ weitermachen" else "„Schnell“ laden · ${quickInstead.downloadSize}",
+                            icon = TldhIcons.Download.takeIf { quickInstead.downloadSize != null },
+                            onClick = quickInstead.onUse
+                        )
+                        OutlineButton(text = "Erneut versuchen", onClick = onRetry, modifier = Modifier.fillMaxWidth())
+                    }
+                    reloadSize != null -> PrimaryButton(text = "Neu laden · $reloadSize", icon = TldhIcons.Download, onClick = onRetry)
+                    else -> PrimaryButton(text = "Erneut versuchen", onClick = onRetry)
                 }
                 onTryAnyway?.let { OutlineButton(text = "Trotzdem versuchen", onClick = it, modifier = Modifier.fillMaxWidth()) }
-                onChooseOther?.let { OutlineButton(text = "Andere Erkennung wählen", onClick = it, modifier = Modifier.fillMaxWidth()) }
+                onChooseOther?.takeIf { quickInstead == null }?.let { OutlineButton(text = "Andere Erkennung wählen", onClick = it, modifier = Modifier.fillMaxWidth()) }
                 OutlineButton(text = "Verwerfen", onClick = onDiscard, modifier = Modifier.fillMaxWidth())
             }
         }
@@ -265,6 +279,14 @@ fun InterruptedScreen(
             }
             Text(problem.headline, style = TldhType.Headline, modifier = Modifier.semantics { heading() })
             Text(problem.message, style = TldhType.Body, color = TldhColors.TextMuted)
+            if (quickInstead != null) {
+                Text(
+                    "„Schnell“ braucht viel weniger Arbeitsspeicher und ist meist in Sekunden fertig. tl;dh nimmt es dann auch für die nächsten Sprachnachrichten. " +
+                        "Mit „Trotzdem versuchen“ fragt tl;dh künftig nicht mehr nach; das kannst du in den Einstellungen ändern.",
+                    style = TldhType.Body,
+                    color = TldhColors.TextMuted
+                )
+            }
             Text(
                 "Beim Verwerfen löscht tl;dh die Audiokopie und den erkannten Text. Die Originaldatei bleibt unberührt.",
                 style = TldhType.Body,

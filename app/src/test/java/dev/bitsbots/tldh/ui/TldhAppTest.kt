@@ -33,6 +33,7 @@ import dev.bitsbots.tldh.engine.EngineTestBase
 import dev.bitsbots.tldh.engine.TldhEngine
 import dev.bitsbots.tldh.job.JobStatus
 import dev.bitsbots.tldh.job.JobStore
+import dev.bitsbots.tldh.transcription.CohereNano
 import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TestOutcome
 import dev.bitsbots.tldh.transcription.TestResult
@@ -232,10 +233,32 @@ class TldhAppTest : EngineTestBase() {
         storedJob(JobStatus.READY)
         inApp {
             awaitText("Gerade ist wenig Arbeitsspeicher frei")
-            listOf("Erneut versuchen", "Trotzdem versuchen", "Andere Erkennung wählen", "Verwerfen").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+            listOf("„Schnell“ laden · 34 MB", "Erneut versuchen", "Trotzdem versuchen", "Verwerfen").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
             compose.onNodeWithText("Technischer Grund", substring = true).assertDoesNotExist()
             compose.onNodeWithText("Trotzdem versuchen").performClick()
             awaitUi { state is TldhUiState.Result }
+            engine.endSession(null)
+
+            // That was the answer for the next ones, too, until it is taken back.
+            openSettings()
+            compose.onNodeWithText("„Ausgewogen“ startet auch bei wenig Arbeitsspeicher").assertExists()
+            compose.onNodeWithText("Wieder fragen").performScrollTo().performClick()
+            compose.onNodeWithText("„Ausgewogen“ startet auch bei wenig Arbeitsspeicher").assertDoesNotExist()
+            awaitText("Für „Ausgewogen“ ist gerade zu wenig Arbeitsspeicher frei.")
+        }
+    }
+
+    @Test
+    fun withTheQuickRecognitionThereALittleMemoryIsEnough() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(WhisperModelCatalog.base)
+        phone(ramGb = 3.6, freeMb = 1_000)
+        killProcess()
+        storedJob(JobStatus.READY)
+        inApp {
+            awaitText("Mit „Schnell“ weitermachen")
+            compose.onNodeWithText("Mit „Schnell“ weitermachen").performClick()
+            awaitUi { (state as? TldhUiState.Result)?.transcription?.engine == "TinyASR" }
         }
     }
 
@@ -308,6 +331,20 @@ class TldhAppTest : EngineTestBase() {
     }
 
     @Test
+    fun aFailedTestOfARecognitionThatIsNotInUseIsNoWarningOnTheStartScreen() {
+        installModel(TinyAsrGerman)
+        engine.activateModel(WhisperModelCatalog.base)
+        killProcess()
+        TestResults(app.getSharedPreferences("tldh_settings", 0)).put(TinyAsrGerman, TestResult(TestOutcome.CRASHED))
+        inApp {
+            awaitText("Ausgewogen · bereit")
+            compose.onNodeWithText("Testsatz", substring = true).assertDoesNotExist()
+            openSettings()
+            compose.onNodeWithText("Test nicht bestanden", substring = true).assertExists()
+        }
+    }
+
+    @Test
     fun whisperUsersSeeTheOfferUntilTheyDeclineIt() {
         inApp {
             awaitText("Neu: Schnell")
@@ -346,7 +383,7 @@ class TldhAppTest : EngineTestBase() {
             compose.onNodeWithContentDescription("Einstellungen").performClick()
             awaitText("Lizenzen")
             compose.onNodeWithText("Lizenzen").performScrollTo().performClick()
-            listOf("Silero VAD ·" to "Copyright (c) 2020-present Silero Team", "TinyASR · Apache" to "Apache License").forEach { (component, text) ->
+            listOf("Silero VAD ·" to "Copyright (c) 2020-present Silero Team", "transcribe.cpp und ggml ·" to "Copyright (c) 2026 The transcribe.cpp authors", "TinyASR · Apache" to "Apache License").forEach { (component, text) ->
                 compose.onNode(hasText(component, substring = true) and hasClickAction()).performScrollTo().performClick()
                 compose.onNode(hasText(text, substring = true) and hasAnyAncestor(isDialog()) and !hasText("·", substring = true)).assertExists()
                 compose.onNodeWithText("Schließen").performClick()
@@ -464,6 +501,136 @@ class TldhAppTest : EngineTestBase() {
             awaitText("2 Stellen prüfen")
             compose.onNodeWithText("Hier fehlt Text, oder ein wichtiges Wort ist unsicher erkannt.").assertExists()
             compose.onAllNodes(hasText("Nicht alles verstanden", substring = true)).assertCountEquals(0)
+        }
+    }
+
+    private val possibleGap = hasContentDescription("Hier könnte etwas fehlen", substring = true)
+
+    /** In the line, and nowhere else: not first, not among the places to check, not in what is copied. */
+    @Test
+    fun whereSomethingMayBeMissingThereIsASmallMarkThatPlaysIt() {
+        val pcm = storedResultWithGaps(wordsAt = (0..11).toList())
+        JobStore(jobs).write(onDisk().copy(possibleGaps = listOf(SpeechGap(3_900, 5_000), SpeechGap(11_900, 12_000))))
+        val heard = ByteArrayOutputStream()
+        val listener = ShadowAudioTrack.OnAudioDataWrittenListener { _, bytes, _ -> heard.write(bytes) }
+        ShadowAudioTrack.addAudioDataListener(listener)
+        try {
+            inApp { activity ->
+                awaitText("Nichts Kritisches unsicher erkannt")
+                compose.onAllNodes(hasText("nicht verstanden", substring = true, ignoreCase = true)).assertCountEquals(0)
+                compose.onNodeWithText("…? hier könnte etwas fehlen").assertExists()
+                compose.onAllNodes(possibleGap).assertCountEquals(2)
+                val mark = compose.onNode(hasContentDescription("Hier könnte etwas fehlen, bei 0:03") and hasClickAction())
+                // A screen reader meets it in the flow of the text, too.
+                compose.onNodeWithText("WortA WortB WortC WortD [hier könnte etwas fehlen] WortE", substring = true).assertExists()
+                mark.performScrollTo().performClick()
+                awaitUi { heard.size() > 0 }
+                val context = 600 * 32
+                assertArrayEquals(pcm.copyOfRange(3_900 * 32 - context, 5_000 * 32 + context), heard.toByteArray())
+
+                compose.onNodeWithContentDescription("Alles kopieren").performClick()
+                var copied = ""
+                activity.onActivity { copied = it.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString() }
+                assertFalse(copied, copied.contains("fehlen") || copied.contains("…?"))
+                assertTrue(copied, copied.contains((0..11).joinToString(" ") { wordAt(it) }))
+            }
+        } finally {
+            ShadowAudioTrack.removeAudioDataListener(listener)
+        }
+    }
+
+    @Test
+    fun aPossibleGapDoesNotSplitTheSentence() {
+        val words = listOf("Ich", "komme", "am", "Samstag", "um", "acht.").mapIndexed { i, text -> TranscriptWord(text, i * 2_000L, i * 2_000L + 900, 0.95f) }
+        val job = storedJob(JobStatus.DONE, attempts = 1, pcm = ByteArray(12 * 32_000))
+        JobStore(jobs).write(job.copy(words = words, transcript = words.joinToString(" ") { it.text }, possibleGaps = listOf(SpeechGap(2_950, 3_950))))
+        inApp {
+            awaitText("Kurz gesagt")
+            compose.onNodeWithText("Ich komme am Samstag um acht.").assertExists()
+            compose.onNodeWithText("am Samstag um acht").assertExists()
+        }
+    }
+
+    @Test
+    fun withoutTheAudioCopyAPossibleGapIsNamedButCannotBePlayed() {
+        storedResultWithGaps(wordsAt = (0..11).toList(), withAudio = false)
+        JobStore(jobs).write(onDisk().copy(possibleGaps = listOf(SpeechGap(3_900, 5_000))))
+        inApp {
+            awaitText("…? hier könnte etwas fehlen")
+            compose.onNode(possibleGap).assertExists()
+            compose.onNode(possibleGap and hasClickAction()).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun onlyTheTextOfQuickSaysThatWordsCanBeMissing() {
+        val hint = "Bei „Schnell“ können einzelne Wörter fehlen."
+        storedJob(JobStatus.DONE, attempts = 1, modelId = TinyAsrGerman.id)
+        inApp {
+            awaitText(hint)
+            engine.endSession(null)
+            awaitUi { files().isEmpty() }
+        }
+        killProcess()
+        storedJob(JobStatus.DONE, attempts = 1, modelId = CohereNano.id)
+        inApp {
+            awaitText("Transkript")
+            compose.onNodeWithText(hint).assertDoesNotExist()
+        }
+    }
+
+    // --- "Genau" ---
+
+    @Test
+    fun theSettingsOfferAccurateOnALargePhoneAndAskBeforeUsingMobileData() {
+        network(wifi = false)
+        inApp {
+            openSettings()
+            compose.onNodeWithText("Nicht geladen · 335 MB Download", substring = true).assertExists()
+            compose.onNodeWithText("gibt es nur für Handys", substring = true).assertDoesNotExist()
+            compose.onNode(hasText("Genau") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+            awaitText("Ohne WLAN laden?")
+            compose.onNodeWithText(
+                "„Genau“ lädt 335 MB. Dein Handy nutzt mobile Daten oder einen Hotspot, das kann dein Datenvolumen verbrauchen."
+            ).assertIsDisplayed()
+            assertNull(engine.models.value.download)
+            compose.onNodeWithText("Nicht jetzt").performClick()
+            compose.onNodeWithText("Ohne WLAN laden?").assertDoesNotExist()
+            assertNull(engine.models.value.download)
+
+            compose.onNode(hasText("Genau") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+            awaitText("Trotzdem laden")
+            // Without this it would really be loaded.
+            installModel(CohereNano)
+            compose.onNodeWithText("Trotzdem laden").performClick()
+            awaitUi { engine.models.value.active == CohereNano && !engine.models.value.busy }
+            compose.onNodeWithText("Aktiv · 335 MB", substring = true).assertExists()
+        }
+    }
+
+    @Test
+    fun theSettingsOfASmallPhoneSayWhyAccurateIsMissing() {
+        phone(ramGb = 3.6, freeMb = 3_000)
+        killProcess()
+        inApp {
+            openSettings()
+            compose.onNodeWithText("„Genau“ gibt es nur für Handys mit mindestens 6 GB Arbeitsspeicher.").assertExists()
+            compose.onNode(hasText("Genau") and hasClickAction()).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun inPowerSavingModeAccurateOffersAllWaysOn() {
+        installModel(CohereNano)
+        engine.activateModel(CohereNano)
+        phone(powerSave = true)
+        killProcess()
+        storedJob(JobStatus.READY)
+        inApp {
+            awaitText("Energiesparmodus ist an")
+            listOf("Erneut versuchen", "Trotzdem versuchen", "Andere Erkennung wählen", "Verwerfen").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+            compose.onNodeWithText("Trotzdem versuchen").performClick()
+            awaitUi { state is TldhUiState.Result }
         }
     }
 

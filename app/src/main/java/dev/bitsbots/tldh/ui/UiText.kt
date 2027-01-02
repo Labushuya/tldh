@@ -78,6 +78,10 @@ object UiText {
         return if (seconds < 60) "in $seconds s transkribiert" else "in %d:%02d min transkribiert".format(Locale.GERMANY, seconds / 60, seconds % 60)
     }
 
+    /** Why the settings do not offer some recognitions. */
+    fun onlyForLargePhones(modes: List<String>): String =
+        "${modes.joinToString(" und ") { "„$it“" }} gibt es nur für Handys mit mindestens 6 GB Arbeitsspeicher."
+
     /** How fast a recognition is here, as a sentence. */
     fun speed(msPerMinute: Long): String {
         val seconds = ((msPerMinute + 500L) / 1000L).coerceAtLeast(1L)

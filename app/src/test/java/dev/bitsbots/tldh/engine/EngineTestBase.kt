@@ -3,6 +3,8 @@ package dev.bitsbots.tldh.engine
 import android.app.ActivityManager
 import android.app.Application
 import android.media.MediaFormat
+import android.net.ConnectivityManager
+import android.net.NetworkInfo
 import android.net.Uri
 import android.os.Looper
 import android.os.PowerManager
@@ -31,6 +33,7 @@ import org.junit.Before
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowBuild
 import org.robolectric.shadows.ShadowMediaExtractor
+import org.robolectric.shadows.ShadowNetworkInfo
 import org.robolectric.shadows.util.DataSource
 import java.io.File
 import java.io.InputStream
@@ -42,7 +45,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Runs the real [TldhEngine] on Robolectric with real files and a real child process that stands in
- * for whisper-cli and tinyasr-cli. "Process death" means: the engine and its work are gone, the files
+ * for whisper-cli, tinyasr-cli and cohere-cli. "Process death" means: the engine and its work are gone, the files
  * stay. Only a Whisper model is installed, as after an update from an earlier version.
  */
 abstract class EngineTestBase {
@@ -56,8 +59,11 @@ abstract class EngineTestBase {
         lib = File(app.cacheDir, "fake-lib").apply { mkdirs() }
         FakeWhisper.installTo(File(lib, "libwhisper_cli.so"))
         FakeWhisper.installTo(File(lib, "libtinyasr_cli.so"))
+        FakeWhisper.installTo(File(lib, "libcohere_cli.so"))
         quickOutput(QUICK_WORDS, QUICK_DONE)
         selfTestOutput(SELF_TEST_WORDS, QUICK_DONE)
+        accurateOutput(QUICK_WORDS, QUICK_DONE)
+        File(lib, "cohere-self-test.txt").writeText("$SELF_TEST_WORDS\n$QUICK_DONE")
         app.applicationInfo.nativeLibraryDir = lib.absolutePath
         jobs = File(app.noBackupFilesDir, "jobs")
         RecognitionModelStore.checksum = { file ->
@@ -131,7 +137,19 @@ abstract class EngineTestBase {
     /** Whether a tinyasr-cli has run to its end instead of being killed. */
     protected fun quickEnded() = File(lib, "tinyasr-ended").isFile
 
-    /** ok, hold (until [releaseWhisper]), killed, no-output, empty, block-state: see resources/fake-whisper. */
+    /** The same for cohere-cli. */
+    protected fun accurateOutput(vararg lines: String) = File(lib, "cohere-output.txt").writeText(lines.joinToString("\n"))
+
+    protected fun accurateEnded() = File(lib, "cohere-ended").isFile
+
+    /** Robolectric's phone is on mobile data unless told otherwise; that only matters for large downloads. */
+    protected fun network(wifi: Boolean) {
+        val type = if (wifi) ConnectivityManager.TYPE_WIFI else ConnectivityManager.TYPE_MOBILE
+        shadowOf(app.getSystemService(ConnectivityManager::class.java))
+            .setActiveNetworkInfo(ShadowNetworkInfo.newInstance(NetworkInfo.DetailedState.CONNECTED, type, 0, true, NetworkInfo.State.CONNECTED))
+    }
+
+    /** ok, hold (until [releaseWhisper]), killed, crashed, no-output, empty, block-state: see resources/fake-whisper. */
     protected fun whisper(mode: String) {
         File(lib, "release").delete()
         File(lib, "mode.txt").writeText(mode)
@@ -139,7 +157,7 @@ abstract class EngineTestBase {
 
     protected fun releaseWhisper() = File(lib, "release").writeText("")
 
-    /** One output path per started whisper process; for TinyASR "tinyasr " and the path of its input. */
+    /** One output path per started whisper process; for the others "tinyasr " or "cohere " and the path of the input. */
     protected fun runs(): List<String> = File(lib, "runs.txt").takeIf { it.isFile }?.readLines().orEmpty()
 
     /** Lets the main thread and the IO threads work until [condition] holds. */
