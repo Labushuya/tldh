@@ -114,6 +114,8 @@ class ResultScreenStressTest {
             words = transcriptWords,
             // Every 45 words, a row of its own.
             gaps = transcriptWords.chunked(45) { SpeechGap(it.last().startMs!! + 10, it.last().endMs!!) },
+            // And a small mark in the line every ten, far more than in any real note.
+            possibleGaps = transcriptWords.chunked(10) { SpeechGap(it.first().startMs!! + 10, it.first().endMs!!) },
             muchMissing = true
         )
         val metadata = AudioMetadata(
