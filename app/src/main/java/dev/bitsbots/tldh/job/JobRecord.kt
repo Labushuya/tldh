@@ -1,9 +1,12 @@
 package dev.bitsbots.tldh.job
 
+import dev.bitsbots.tldh.analysis.Correction
+import dev.bitsbots.tldh.analysis.WordRange
 import dev.bitsbots.tldh.audio.AudioFormat
 import dev.bitsbots.tldh.audio.AudioMetadata
 import dev.bitsbots.tldh.audio.AudioValidation
 import dev.bitsbots.tldh.transcription.SpeechGap
+import dev.bitsbots.tldh.transcription.TimeSpan
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import org.json.JSONArray
 import org.json.JSONObject
@@ -107,10 +110,7 @@ data class CheckRecord(
     val result: CheckResult? = null
 )
 
-/**
- * One voice note in progress or done. Stored as state.json inside its job folder. [corrections] maps
- * a word index to the user's own spelling; no screen writes it yet, the format is only reserved.
- */
+/** One voice note in progress or done. Stored as state.json inside its job folder. */
 data class JobRecord(
     val id: String,
     val status: JobStatus,
@@ -145,7 +145,8 @@ data class JobRecord(
      * showing it and reset once it was visible, so a result that crashes the app is noticed.
      */
     val resultOpens: Int = 0,
-    val corrections: Map<Int, String> = emptyMap(),
+    /** What the user said about places of the texts. [words] and those of [check] stay as they were recognized. */
+    val corrections: List<Correction> = emptyList(),
     /** The second pass with "Genau" over a result from "Schnell". Null if nobody asked for one; also in older files. */
     val check: CheckRecord? = null
 )
@@ -185,7 +186,7 @@ object JobCodec {
         put("modelName", record.modelName ?: JSONObject.NULL)
         put("elapsedMs", record.elapsedMs ?: JSONObject.NULL)
         put("resultOpens", record.resultOpens)
-        put("corrections", JSONObject().also { obj -> record.corrections.forEach { (index, text) -> obj.put(index.toString(), text) } })
+        put("corrections", JSONArray().also { array -> record.corrections.forEach { array.put(CorrectionCodec.encode(it)) } })
         record.check?.let { put("check", encodeCheck(it)) }
     }.toString()
 
@@ -202,6 +203,9 @@ object JobCodec {
         if (attempts < 0 || resultOpens < 0 || sampleRate <= 0 || (pcmBytes != null && pcmBytes < 0)) return null
         val id = json.getString("id")
         if (id.isBlank()) return null
+        val words = decodeWords(json.getJSONArray("words"))
+        // The result from "Schnell" is worth showing even if the check is not readable; it can be done again.
+        val check = json.optJSONObject("check")?.let { runCatching { decodeCheck(it) }.getOrNull() }
         return JobRecord(
             id = id,
             status = status,
@@ -214,7 +218,7 @@ object JobCodec {
             sampleRate = sampleRate,
             pcmBytes = pcmBytes,
             transcript = json.optStringOrNull("transcript"),
-            words = decodeWords(json.getJSONArray("words")),
+            words = words,
             gaps = decodeGaps(json, "gaps"),
             possibleGaps = decodeGaps(json, "possibleGaps"),
             performance = json.getJSONArray("performance").let { array -> List(array.length()) { array.getString(it) } },
@@ -222,13 +226,19 @@ object JobCodec {
             modelName = json.optStringOrNull("modelName"),
             elapsedMs = json.optLongOrNull("elapsedMs"),
             resultOpens = resultOpens,
-            corrections = json.getJSONObject("corrections").let { obj ->
-                obj.keys().asSequence().associate { key -> key.toInt() to obj.getString(key) }
-            },
-            // The result from "Schnell" is worth showing even if the check is not readable; it can be done again.
-            check = json.optJSONObject("check")?.let { runCatching { decodeCheck(it) }.getOrNull() }
+            corrections = decodeCorrections(json.optJSONArray("corrections"), words.size, check?.result?.words?.size ?: -1),
+            check = check
         )
     }
+
+    /**
+     * In files from before there were any, [array] is null. A correction that cannot be read costs neither the others nor
+     * the text. One whose words are gone (the check was not readable) is kept; the user is asked where it belongs.
+     */
+    private fun decodeCorrections(array: JSONArray?, quickWords: Int, accurateWords: Int): List<Correction> =
+        (0 until (array?.length() ?: 0)).mapNotNull { runCatching { CorrectionCodec.decode(array!!.getJSONObject(it)) }.getOrNull() }.map { correction ->
+            correction.copy(quick = correction.quick?.takeIf { it.to <= quickWords }, accurate = correction.accurate?.takeIf { it.to <= accurateWords })
+        }
 
     private fun encodeCheck(check: CheckRecord) = JSONObject().apply {
         put("status", check.status.wire)
@@ -309,4 +319,32 @@ object JobCodec {
 
     private fun JSONObject.optLongOrNull(key: String): Long? = if (isNull(key) || !has(key)) null else getLong(key)
     private fun JSONObject.optStringOrNull(key: String): String? = if (isNull(key) || !has(key)) null else getString(key)
+}
+
+internal object CorrectionCodec {
+    fun encode(correction: Correction): JSONObject = JSONObject().apply {
+        correction.quick?.let { put("quick", encodeRange(it)) }
+        correction.accurate?.let { put("accurate", encodeRange(it)) }
+        put("text", correction.text)
+        put("time", encodeSpan(correction.span))
+        if (correction.confirmed) put("confirmed", true)
+        if (correction.declined) put("declined", true)
+    }
+
+    fun decode(json: JSONObject) = Correction(
+        quick = json.optJSONArray("quick")?.let(::decodeRange),
+        accurate = json.optJSONArray("accurate")?.let(::decodeRange),
+        text = Correction.clean(json.getString("text")),
+        span = decodeSpan(json.optJSONArray("time")),
+        confirmed = json.optBoolean("confirmed"),
+        declined = json.optBoolean("declined")
+    )
+
+    fun encodeRange(range: WordRange): JSONArray = JSONArray().put(range.from).put(range.to)
+
+    fun decodeRange(array: JSONArray): WordRange = WordRange(array.getInt(0), array.getInt(1)).also { require(it.from in 0..it.to) }
+
+    fun encodeSpan(span: TimeSpan?): Any = span?.let { JSONArray().put(it.startMs).put(it.endMs) } ?: JSONObject.NULL
+
+    fun decodeSpan(array: JSONArray?): TimeSpan? = array?.let { TimeSpan(it.getLong(0), it.getLong(1)) }?.also { require(it.startMs <= it.endMs) }
 }

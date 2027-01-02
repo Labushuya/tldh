@@ -42,6 +42,7 @@ import dev.bitsbots.tldh.ui.screens.ErrorScreen
 import dev.bitsbots.tldh.ui.screens.InterruptedScreen
 import dev.bitsbots.tldh.ui.screens.ModelOffer
 import dev.bitsbots.tldh.ui.screens.PhoneInfo
+import dev.bitsbots.tldh.ui.screens.PlaceActions
 import dev.bitsbots.tldh.ui.screens.ProcessingScreen
 import dev.bitsbots.tldh.ui.screens.QuickInstead
 import dev.bitsbots.tldh.ui.screens.RecognitionStatus
@@ -103,6 +104,8 @@ fun TldhApp(
 
     val flow by engine.flow.collectAsStateWithLifecycle()
     val secondPass by engine.secondPass.collectAsStateWithLifecycle()
+    val drafts by engine.drafts.collectAsStateWithLifecycle()
+    val textChange by engine.change.collectAsStateWithLifecycle()
     val models by engine.models.collectAsStateWithLifecycle()
     val toast by engine.toast.collectAsStateWithLifecycle()
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -332,6 +335,21 @@ fun TldhApp(
                             onCancel = { engine.cancelCheck() },
                             onShow = { engine.showVersion(accurate = it) }
                         ),
+                        drafts = { drafts },
+                        change = { textChange },
+                        places = remember(engine) {
+                            PlaceActions(
+                                onOpen = { engine.openPlace(it) },
+                                onType = { engine.type(it) },
+                                onCorrect = { engine.correctPlace(it) },
+                                onConfirm = { engine.confirmPlace() },
+                                onReset = { engine.resetPlace() },
+                                onAnswer = { question, accept -> engine.answer(question, accept) },
+                                onUndo = { engine.undoChange() },
+                                onForgetChange = { engine.forgetChange(it) },
+                                otherAt = { engine.otherAt(it) }
+                            )
+                        },
                         markUncertain = markUncertain,
                         tone = tone,
                         onToneChange = { changeTone(it) },

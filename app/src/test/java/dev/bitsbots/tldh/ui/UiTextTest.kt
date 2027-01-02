@@ -1,5 +1,7 @@
 package dev.bitsbots.tldh.ui
 
+import dev.bitsbots.tldh.analysis.CorrectedText
+import dev.bitsbots.tldh.analysis.WordRange
 import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import org.junit.Assert.assertEquals
@@ -156,5 +158,32 @@ class UiTextTest {
         assertEquals("1 Minute.", time(59_000))
         assertEquals("1:20 Minuten.", time(81_000))
         assertEquals("2:05 Minuten.", time(126_000))
+    }
+
+    @Test
+    fun aChangeIsSaidInOneShortSentence() {
+        val text = CorrectedText.of(
+            listOf("Ich", "komme", "nicht.").mapIndexed { i, word -> TranscriptWord(word, i * 1_000L, i * 1_000L + 500, 0.9f) },
+            gaps = listOf(SpeechGap(1_500, 2_000))
+        )
+        val gap = text.units.single { it.opening != null }.place
+        val word = text.placeOf(WordRange(2, 3))
+        assertEquals("„nicht“ ist jetzt „doch“.", UiText.changed(text, word, "doch."))
+        assertEquals("„nicht“ ist entfernt.", UiText.changed(text, word, ""))
+        assertEquals("„morgen“ ist ergänzt.", UiText.changed(text, gap, "morgen"))
+        assertEquals("Als richtig gemerkt.", UiText.changed(text, word, "nicht."))
+        assertEquals("Only the full stop", "Geändert.", UiText.changed(text, word, "nicht"))
+        assertEquals("Gemerkt: Hier fehlt nichts.", UiText.changed(text, gap, ""))
+        assertEquals("Hier steht wieder „nicht“.", UiText.reset(text, word))
+        assertEquals("Zurückgesetzt.", UiText.reset(text, gap))
+    }
+
+    @Test
+    fun aQuestionNamesTheCorrectionAndWhatStandsThereNow() {
+        assertEquals("Deine Korrektur: „Haus“, übernehmen?", UiText.question("Haus.", confirmed = false))
+        assertEquals("Von dir bestätigt: „5 Uhr“, übernehmen?", UiText.question("5 Uhr", confirmed = true))
+        assertEquals("Du hast hier etwas entfernt. Übernehmen?", UiText.question("", confirmed = false))
+        assertEquals("Hier steht jetzt nichts.", UiText.questionPlace(emptyList()))
+        assertEquals("1 Korrektur offen" to "3 Korrekturen offen", UiText.openQuestions(1) to UiText.openQuestions(3))
     }
 }

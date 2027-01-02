@@ -180,6 +180,20 @@ components:
     backgroundColor: "{colors.background}"
     textColor: "{colors.on-surface}"
     typography: "{typography.transcript}"
+  word-own:
+    backgroundColor: "{colors.background}"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.transcript}"
+  word-selected:
+    backgroundColor: "rgba(215, 43, 132, 0.34)"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.transcript}"
+    rounded: 4px
+  place-pane:
+    backgroundColor: "rgba(31, 12, 27, 0.90)"
+    textColor: "{colors.on-surface}"
+    rounded: "{rounded.group}"
+    padding: 18px
   check-line:
     backgroundColor: "{colors.glass-bar}"
     textColor: "{colors.on-surface-muted}"
@@ -282,7 +296,7 @@ Depth comes from surface steps: background → surface → surface-raised. There
 
 - **Top bars** (result, settings, processing) are transparent at rest and turn into glass as soon as the content scrolls below them: a 28 dp backdrop blur, a glass-bar tint and a white hairline at 8 % along the bottom edge. The start screen has no top bar; there the same glass covers the status bar only.
 - **Bottom docks** (start, processing, setup, error) do the same in reverse: glass while more content is hidden below. The result and the settings have no dock; there the same glass covers the navigation bar only.
-- **Floating panes** (the "Session gelöscht" toast, the snippet player) are always glass: glass-pane tint, blur, and a lit outline that fades from 18 % white at the top to 4 % at the bottom.
+- **Floating panes** (the "Session gelöscht" toast, the place pane) are always glass: glass-pane tint, blur, and a lit outline that fades from 18 % white at the top to 4 % at the bottom.
 
 Every pane lies on the opaque background color, so sharp text from below never shows through. Backdrop blur needs Android 12 (RenderEffect); older versions show the same pane without blur, so text contrast never depends on it.
 
@@ -316,9 +330,15 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 
 **Check line.** While "Genau" checks a text of "Schnell", one line below the title says so: "Wird genauer geprüft · 45 %", with "Abbrechen". It has no spinner and no bar, because somebody is reading. The same line later offers the accurate text ("12 Unterschiede, davon 2 wichtig", "Genaue Fassung anzeigen"), switches between both, or says in one sentence why there was no check, with "Genauer prüfen". It belongs to the top bar and keeps its height, so the text never moves. Nothing on the screen or in a notification says "fertig" before the last pass is over.
 
-**Differences.** In the accurate text, a wavy rose line with tint means "please check", amber dots without tint mean "unsure, or understood differently by „Schnell“". The quiet mark has no tint, because it is far more frequent and must not disturb reading. Tapping plays the place and opens a glass pane with both versions, which stays until it is closed. What only "Schnell" heard is a "…?" in the line, in rose if it is a number, a time or a negation.
+**Differences.** In the accurate text, a wavy rose line with tint means "please check", amber dots without tint mean "unsure, or understood differently by „Schnell“". The quiet mark has no tint, because it is far more frequent and must not disturb reading. Tapping plays the place and opens the place pane with both versions. What only "Schnell" heard is a "…?" in the line, in rose if it is a number, a time or a negation.
 
-**Play button.** Round, outlined, at least 72 × 48 dp, play icon plus timestamp. While playing it fills with primary and shows three equalizer bars; a glass snippet pane with a stop button floats at the bottom.
+**Own words.** What the user has corrected has a thin plain line in muted color and no tint: it is settled, and the eye should pass over it. The legend says "unterstrichen von dir". Where a word was taken out, a small outlined "–" stays in the line. A confirmed word looks like any other.
+
+**Place pane.** Tapping a word or a place without text plays it, highlights it in the text (glow outline and tint) and opens a glass pane at the bottom, on top of the keyboard. First what it is about: the words, the time, what the other recognition understood or what was recognized before. Then one row to change the selection, plus and minus at the side they work on. Then what can be done, as outlined buttons of 48 dp: "„…“ übernehmen", "Selbst tippen", "Stimmt so" (only on marked places; "Hier fehlt nichts" where there is no text), "Zurücksetzen", "Entfernen". While typing, all of that gives way to the place among the words around it, the field, "Abbrechen" and the one filled button "Übernehmen". On a wide, low screen field and buttons share a row; with large letters the buttons stand below each other. Afterwards the same pane says in one sentence what has changed, with "Rückgängig", and goes away after ten seconds. The pane is less see-through than other glass, because there is something to read and to type. It takes up at most 70 % of the height; with large letters its content scrolls.
+
+**A question about a correction.** If nobody can say where a correction belongs in the other text, it comes first under "Stellen prüfen": "Deine Korrektur: „…“, übernehmen?", what stands there now, and two buttons of the same weight. Never guess, and never drop it silently.
+
+**Play button.** Round, outlined, at least 72 × 48 dp, play icon plus timestamp. While playing it fills with primary and shows three equalizer bars. It opens the place pane, which can stop it, too.
 
 **Waveform.** 3 dp bars on a 6 dp pitch. Idle bars use outline color; progress fills them with glow up to a blinking white frontier. The processing waveform is computed from the real loudness of the voice note.
 
@@ -335,6 +355,7 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 - Do say in one plain sentence why something does not start right now (memory, heat) and what the user can do. No technical terms.
 - Do keep a waiting voice note (interrupted, or before the model is set up) until the user taps "Verwerfen". Back leaves the app or asks; it never deletes.
 - Don't change a text somebody is reading. Offer the better one and keep the place.
+- Don't let the text move because something above it changed, or because the keyboard comes up, further than it takes to keep the place visible.
 - Don't use gradients as backgrounds, glows behind cards, or neon outlines.
 - Don't use the accent or glow color for small text.
 - Don't use emoji or AI sparkle icons; icons are 24 dp line icons with round caps.

@@ -217,7 +217,7 @@ class SecondPassScreenTest : EngineTestBase() {
             compose.onNodeWithText("Verneinung").assertExists()
             compose.onNodeWithText("wellig bitte prüfen").assertExists()
             compose.onNodeWithText("gepunktet unsicher oder von „Schnell“ anders verstanden").assertExists()
-            compose.onNodeWithText("Antippen spielt die Stelle ab und zeigt, was „Schnell“ verstanden hat").assertExists()
+            compose.onNodeWithText("Antippen spielt ein Wort ab. Dann kannst du es berichtigen.").assertExists()
 
             compose.onNodeWithContentDescription("Alles kopieren").performClick()
             var copied = ""
@@ -239,7 +239,7 @@ class SecondPassScreenTest : EngineTestBase() {
             marks.assertCountEquals(2)
             marks[1].performScrollTo().performClick()
             awaitText("„Schnell“ hat „Essen“ verstanden.")
-            compose.onNodeWithContentDescription("Hinweis schließen").performClick()
+            compose.onNodeWithContentDescription("Stelle schließen").performClick()
             awaitUi { !exists("„Schnell“ hat „Essen“ verstanden.") }
         }
     }

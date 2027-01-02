@@ -25,6 +25,8 @@ words with times and probabilities
   ↓
 SpeechGaps (speech without words, from the audio, the word times and the recognizer's voice detection)
   ↓
+CorrectedText (what the user corrected, laid over the recognized words)
+  ↓
 TranscriptAnalyzer (SentenceSplitter, CriticalWordDetector, sentence scoring)
   ↓
 RuleBasedSummaryEngine (verbatim TL;DR, questions, dates/numbers, tasks, uncertain critical words)
@@ -47,6 +49,7 @@ Close result → job folder removed (retire, then delete) → Start with confirm
 - Two counters in `state.json` prevent crash loops: `attempts` is stored before an automatic restart changes the screen or starts the service, `resultOpens` before a finished result is shown; the screen resets it once the result was visible. After two failures the user is asked.
 - A finished result can be checked once more with "Genau", see "The second pass". The job stays `DONE` meanwhile.
 - `TldhEngine.onVisible()` (activity `onStart`) deletes an expired job that is not running and starts the work service again if Android refused or ended it.
+- While somebody corrects a place, `draft.json` in the job folder holds what is typed so far. It goes with the job folder, and as soon as the place is closed.
 - Ending a job renames its folder on the main thread (it must be off the list before anything else happens) and deletes the files on `Dispatchers.IO`.
 - `state.json` holds the id of the model a run was started with (`modelId`, missing in older files). A restart continues with that one; if it was deleted, the setup asks (`NeedsModel`) instead of failing.
 - A `state.json` that is held by something else for a moment is read (and replaced) again for a quarter of a second. If it stays unreadable, the app asks ("Gerade nicht lesbar") and deletes nothing; only what has been lying there for a day is removed.
@@ -101,7 +104,7 @@ With "Schnell" and "Genau" both ready, a voice note runs twice: TinyASR gives th
 - **Crash safety.** `state.json` keeps the quick result as before and adds `check`: its status, its attempts (counted before each run) and, when it is done, the second result. A restart shows the quick text at once and goes on with an open check. After two attempts it stops. The check starts only after the result has been on the screen for a moment, so a crash by showing a result and one in the check are not mixed up. A `check` that cannot be read is dropped and costs nothing but the check.
 - **"Abbrechen"**, in the line or in the notification, ends the second pass and keeps the result. Closing, a new voice note and the 24 hours end everything, as before.
 
-**What counts as a difference** (`analysis/SpokenForm.kt`, `analysis/TextComparison.kt`). Both texts are first turned into what was spoken: no punctuation, no capitals, ß as ss, number words as digits, one form for times, dates and amounts, no "ähm". A short list of words that are only spoken in another way ("hab" and "habe", "grad" and "gerade") counts as the same, too; negations, numbers, times and everything ambiguous are not on it. Then the words are aligned with an edit distance in which words written together or apart cost nothing, and only words said within three seconds of each other can stand for each other. That keeps the matrix a narrow band: 2,000 words take some milliseconds, and it runs on `Dispatchers.Default`. Neighbouring differences become one `Difference`, which keeps the word range on both sides. A later version can take one side over or let the user correct it; nothing does that yet.
+**What counts as a difference** (`analysis/SpokenForm.kt`, `analysis/TextComparison.kt`). Both texts are first turned into what was spoken: no punctuation, no capitals, ß as ss, number words as digits, one form for times, dates and amounts, no "ähm". A short list of words that are only spoken in another way ("hab" and "habe", "grad" and "gerade") counts as the same, too; negations, numbers, times and everything ambiguous are not on it. Then the words are aligned with an edit distance in which words written together or apart cost nothing, and only words said within three seconds of each other can stand for each other. That keeps the matrix a narrow band: 2,000 words take some milliseconds, and it runs on `Dispatchers.Default`. Neighbouring differences become one `Difference`, which keeps the word range on both sides. What the user does about one is in "Corrections".
 
 **Marks** in the accurate text: clear (wavy, tinted) if "Genau" was less than 70 % sure and "Schnell" understood something else; quiet (dots only) if one of the two holds. Differences about numbers, times, dates, amounts and negations are always clear and are listed first under "Stellen prüfen", before speech that was not understood.
 
@@ -128,6 +131,49 @@ With the synthetic voice of `.github/smoke` (2:38 min, 386 words):
 **In two degrees.** `SpeechGaps.findPossible` applies the same rule with 0.9 s instead of 1.5 s. Places that it finds besides the clear ones are only hinted at with a small mark in the transcript: they are more often a breath or a dragged word. They do not end a sentence, are not listed or copied, and do not count for the hint above the summary. In `state.json` they are `possibleGaps`.
 
 `SpeechGaps.isMuch` decides when the result says it first: 10 s or a tenth of the recording. Gaps are stored with the result in `state.json` (`gaps`, missing in older files).
+
+### Corrections
+
+**A layer, never a change.** The recognized words of both texts stay in `state.json` as they are. What the user says is a list of `Correction`s next to them: the words it stands for, what is said there instead (nothing at all, if it was removed), the time, and whether it only confirms ("Stimmt so"). `CorrectedText` (analysis/CorrectedText.kt) puts recognized words and corrections together in one pass over the words. Its `words` are what the screen shows, what is copied, and what the summary, dates, replies and the note are built from. New words share the time of those they replace, so listening goes on working there. Corrected and confirmed words count as sure, and places without text that were filled in or confirmed are gone from the gaps. So they also disappear from the marks and from "Stellen prüfen", without a rule of their own.
+
+A text is divided into `TextUnit`s: a word, a place without words, or everything that was corrected in one go. A place somebody has opened (`TextPlace`) is a row of units; it grows and shrinks by one of them.
+
+**One correction for both texts.** A correction belongs to the recording, not to the text it was made in. The user has heard what is said there, and that does not depend on which recognition is on the screen. Otherwise a name that was put right would be wrong again after switching, and there would be two states to keep apart. So:
+
+- A correction made in one text shows up in the other one as well. Changing it or "Zurücksetzen" works on both.
+- It is stored once, with its words in the text it was made in. Where it is in the other text is found out each time from the alignment (`TextLinks`), so nothing has to be copied when the check ends, and nothing can be lost at that moment.
+- What the user said wins over any recognition, also if the other one understood a third thing.
+
+It is taken over without asking only if there is one way to read the alignment:
+
+| In the other text | What happens |
+|---|---|
+| The same words, or the words the user has typed | taken over |
+| Other words, and the words around them match one to one | taken over, the user's words replace them |
+| Nothing, and the words before and after it match | taken over, put in there |
+| A time or an amount, of which only a part was picked ("5" of "5 Uhr"), with the rest the same | taken over |
+| More or fewer words, and it is not clear which belong to it | asked |
+| The same word again right next to it ("ja ja" and "ja ja ja") | asked |
+| The place had no text here, but the other recognition understood something else there than the user has typed | asked |
+| A word was removed, and another one stands there | asked |
+| "Stimmt so", and the other recognition understood something else | asked: the user has not seen those words |
+| "Hier fehlt nichts", and the other recognition understood something | nothing; the words are marked there as a difference anyway |
+| Another correction is there already | asked, unless it says the same |
+
+Asked means: the text stays as it is, and "Deine Korrektur: „…“, übernehmen?" comes first under "Stellen prüfen", with what stands there now. The line at the top says "1 Korrektur offen", and copied text names it. "Übernehmen" fixes the place (`Correction.accurate` or `.quick`), "Nicht übernehmen" keeps it in the text it was made in (`declined`). Both can be taken back.
+
+**Storing.** `TldhEngine.setCorrections` writes `state.json` at once, one state after the other like everything else, and builds the result again on `Dispatchers.Default`; the text on the screen stays until that is done. If it cannot be stored, the pane says so. The comparison of both texts does not change and is kept. A correction that cannot be read is skipped. One whose words are gone, because the check could not be read, is kept with its time, and the user is asked where it belongs. What is being typed is in a small file of its own (`draft.json`), because it changes with every letter; there is one draft per text.
+
+**The check ends while somebody corrects.** `finishCheck` adds the second text to the voice note as it is by then, and builds both again if something was corrected meanwhile. If the user has left in the middle of typing, the quick text stays on the screen although the accurate one is ready.
+
+**The screen stays calm.**
+
+- Picking a place lays out nothing: the highlight is only drawn (`MarkedText.selected`). What is typed is read in the field alone, not in the transcript.
+- `ReadingPlace` makes the page move along, in the same frame, when something above the place gets shorter or taller after a correction.
+- The pane rests on the keyboard (`adjustResize` and the insets of the keyboard). The page scrolls only as far as the pane would cover the place, and the field shows the words around the place itself.
+- With a screen reader the transcript is divided into sentences. Each is one element that can be opened, and in the pane the selection can be made smaller.
+
+**For another source of suggestions** (not built): `OpenPlace.other` is what the pane offers to take over, and `TldhEngine.otherAt` is the only place it comes from. `CorrectedText.correct` takes any words for any place, and `CorrectionQuestion` is a suggestion the user has to answer.
 
 Glass: `Modifier.glassSource` records the scrolling content into a `GraphicsLayer`; `GlassPane` lays the opaque background color, draws that layer again with a `BlurEffect`, clipped to its shape, and adds a tint and a hairline. On Android < 12 the blurred layer is left out.
 

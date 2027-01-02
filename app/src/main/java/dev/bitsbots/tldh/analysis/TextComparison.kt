@@ -9,6 +9,7 @@ import kotlin.math.abs
 /** Words [from] until before [to] of a transcript. An empty range still says where the words would stand. */
 data class WordRange(val from: Int, val to: Int) {
     val isEmpty: Boolean get() = to <= from
+    val size: Int get() = (to - from).coerceAtLeast(0)
     operator fun contains(index: Int): Boolean = index in from until to
     fun of(words: List<TranscriptWord>): List<TranscriptWord> = words.subList(from, to)
 }
@@ -52,7 +53,9 @@ class TextComparison private constructor(
     /** In the order of the recording. */
     val differences: List<Difference>,
     /** By word of the accurate text; words without a mark are left out. */
-    val marks: Map<Int, WordMark>
+    val marks: Map<Int, WordMark>,
+    /** Where a place of one text is in the other. Always counts the words as they were recognized. */
+    val links: TextLinks
 ) {
     /** The difference a word of the accurate text belongs to. */
     fun at(accurateWord: Int): Difference? = differences.firstOrNull { accurateWord in it.accurate }
@@ -71,6 +74,39 @@ class TextComparison private constructor(
         }
     }
 
+    /**
+     * The same after the user has said something about [text], the accurate one: what is settled is gone, and the rest
+     * counts the words as they are shown now. A difference is settled if no word of it is left that only this text has.
+     */
+    fun openIn(text: CorrectedText, quick: List<TranscriptWord>): TextComparison {
+        if (text.units.none { it.correction != null }) return this
+        val settled = HashSet<Int>()
+        val open = differences.mapNotNull { difference ->
+            val range = difference.accurate
+            if (range.isEmpty) {
+                return@mapNotNull text.units.firstOrNull { it.opening?.difference === difference }?.let { difference.copy(accurate = WordRange(it.shown.from, it.shown.from)) }
+            }
+            val (untouched, corrected) = (range.from until range.to).partition { text.unitOf(it).correction == null }
+            val said = if (corrected.isEmpty()) emptySet() else difference.quick.of(quick).map { Tokens.normalize(it.text) }.toSet()
+            if (corrected.isNotEmpty() && untouched.all { Tokens.normalize(text.recognized[it].text) in said }) {
+                settled += untouched
+                null
+            } else {
+                difference.copy(accurate = WordRange(text.unitOf(range.from).shown.from, text.unitOf(range.to - 1).shown.to))
+            }
+        }
+        val marks = marks.mapNotNull { (word, mark) ->
+            val unit = text.unitOf(word)
+            when {
+                unit.correction != null -> null
+                word !in settled -> unit.shown.from to mark
+                text.recognized[word].confidence != ConfidenceLevel.SICHER -> unit.shown.from to WordMark.SUBTLE
+                else -> null
+            }
+        }.toMap()
+        return TextComparison(open, marks, links)
+    }
+
     companion object {
         /** In a longer place only the words that matter themselves are marked clearly, not all of them. */
         private const val SHORT_PLACE_WORDS = 4
@@ -83,9 +119,20 @@ class TextComparison private constructor(
             val steps = WordAlignment.align(quickTokens, quickMs, accurateTokens, accurateMs)
             val differences = ArrayList<Difference>()
             val clear = HashSet<Int>()
+            val links = ArrayList<TextLink>(steps.size)
+            fun link(from: AlignmentStep, to: AlignmentStep, run: Int?) {
+                links += TextLink(
+                    rangeOf(quickTokens, from.quickFrom, to.quickTo, quick.size),
+                    rangeOf(accurateTokens, from.accurateFrom, to.accurateTo, accurate.size),
+                    quickTokens.subList(from.quickFrom, to.quickTo).joinToString("") { it.key },
+                    accurateTokens.subList(from.accurateFrom, to.accurateTo).joinToString("") { it.key },
+                    run
+                )
+            }
             var i = 0
             while (i < steps.size) {
                 if (steps[i].same) {
+                    link(steps[i], steps[i], run = null)
                     i++
                     continue
                 }
@@ -98,8 +145,10 @@ class TextComparison private constructor(
                 if (a.joinToString("") { it.key } == b.joinToString("") { it.key } &&
                     abs(quickMs[place.first().quickFrom] - accurateMs[place.first().accurateFrom]) <= WordAlignment.MAX_SHIFT_MS
                 ) {
+                    link(place.first(), place.last(), run = null)
                     continue
                 }
+                place.forEach { link(it, it, run = start) }
                 val critical = (a + b).any { it.critical }
                 val difference = Difference(
                     rangeOf(quickTokens, place.first().quickFrom, place.last().quickTo, quick.size),
@@ -118,7 +167,7 @@ class TextComparison private constructor(
                     }
                 }
             }
-            return TextComparison(differences, marks(accurate, accurateTokens, differences, clear))
+            return TextComparison(differences, marks(accurate, accurateTokens, differences, clear), TextLinks(links, quick.map { it.text }, accurate.map { it.text }))
         }
 
         private fun marks(words: List<TranscriptWord>, tokens: List<SpokenToken>, differences: List<Difference>, clear: Set<Int>): Map<Int, WordMark> {

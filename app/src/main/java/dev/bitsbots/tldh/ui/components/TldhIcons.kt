@@ -36,6 +36,8 @@ object TldhIcons {
     val Phone = icon("M9 2.5h6a3 3 0 0 1 3 3v13a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3v-13a3 3 0 0 1 3-3z", "M10.5 18.5h3")
     val NoAccount = icon(circle(12f, 8f, 3.5f), "M5 20c1.2-3.6 4-5.5 7-5.5s5.8 1.9 7 5.5", "M3 3l18 18")
     val Download = icon("M12 4v11M7.5 10.5L12 15l4.5-4.5", "M5 19.5h14", stroke = 1.9f)
+    val Plus = icon("M12 5.5v13M5.5 12h13", stroke = 1.9f)
+    val Minus = icon("M5.5 12h13", stroke = 1.9f)
     val Play = filled("M7 4.5v15l12-7.5z")
     val Stop = filled("M7 6.5A1.5 1.5 0 0 1 8.5 5h7A1.5 1.5 0 0 1 17 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 17.5z")
 

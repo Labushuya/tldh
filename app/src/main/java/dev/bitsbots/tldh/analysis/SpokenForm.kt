@@ -58,6 +58,14 @@ internal object SpokenForm {
         }
     }
 
+    /** Both say the same, no matter how it is written. */
+    fun same(a: String, b: String): Boolean = a == b || (tokens(a.split(' ')) to tokens(b.split(' '))).let { (first, second) ->
+        first.size == second.size && first.indices.all { first[it].sameAs(second[it]) }
+    }
+
+    /** Nothing that counts as a word, such as "ähm". */
+    fun isEmpty(text: String): Boolean = text.isEmpty() || tokens(text.split(' ')).isEmpty()
+
     fun tokens(words: List<String>): List<SpokenToken> = combine(numberWords(words.flatMapIndexed { index, word -> parts(word, index) }))
 
     private fun parts(word: String, index: Int): List<Part> {
