@@ -157,6 +157,9 @@ class CorrectionScreenTest : EngineTestBase() {
         it.window.decorView.dispatchApplyWindowInsets(insets.toWindowInsets()!!)
     }
 
+    /** The words of the open place. While something is typed, the pane shows them among the words around them. */
+    private fun opened(): String = (state as TldhUiState.Result).text.let { text -> text.wordsIn(engine.drafts.value.of(text.version)!!.place).joinToString(" ") { it.text } }
+
     private val field: SemanticsNodeInteraction get() = compose.onNode(hasSetTextAction())
 
     private fun copied(activity: ActivityScenario<MainActivity>): String {
@@ -191,7 +194,7 @@ class CorrectionScreenTest : EngineTestBase() {
                 compose.onNodeWithText("Selbst tippen").press()
                 awaitUi { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
                 assertEquals("Hose", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-                assertEquals("Above, in the transcript and next to the field", 3, compose.onAllNodesWithText("Ich habe gestern eine Hose gekauft").fetchSemanticsNodes().size)
+                assertEquals("In the summary, in the transcript and next to the field", 3, compose.onAllNodesWithText("Ich habe gestern eine Hose gekauft").fetchSemanticsNodes().size)
                 field.performTextReplacement("rote Dose")
                 compose.onNodeWithText("Übernehmen").press()
                 awaitText("„Hose“ ist jetzt „rote Dose“.")
@@ -364,7 +367,7 @@ class CorrectionScreenTest : EngineTestBase() {
             activity.recreate()
             awaitUi { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
             assertEquals("an Jon", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-            compose.onNodeWithText("„an Tonas“").assertIsDisplayed()
+            assertEquals("an Tonas", opened())
             engine.onResultShown()
             awaitUi { onDisk().resultOpens == 0 && files().any { it.endsWith(JobStore.DRAFTS_NAME) } }
         }
@@ -372,7 +375,7 @@ class CorrectionScreenTest : EngineTestBase() {
         inApp {
             awaitUi { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
             assertEquals("an Jon", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-            compose.onNodeWithText("„an Tonas“").assertIsDisplayed()
+            assertEquals("an Tonas", opened())
             field.performTextReplacement("an Jonas")
             compose.onNodeWithText("Übernehmen").press()
             awaitUi { engine.shown == "Gruß an Jonas und Mia" }
@@ -416,7 +419,7 @@ class CorrectionScreenTest : EngineTestBase() {
             compose.onNodeWithText("Selbst tippen").press()
             field.performTextReplacement("Jonas")
             touch("Mia")
-            compose.onNodeWithText("„Tonas“").assertIsDisplayed()
+            assertEquals("Tonas", opened())
             assertEquals("Jonas", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         }
     }
@@ -483,17 +486,17 @@ class CorrectionScreenTest : EngineTestBase() {
             var keyboard = 0
             activity.onActivity { keyboard = (280 * it.resources.displayMetrics.density).toInt() }
             keyboard(activity, keyboard)
-            fun top(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.top
+            fun paneTop() = compose.onNodeWithContentDescription("Stelle schließen").fetchSemanticsNode().boundsInRoot.top
             awaitUi { field.fetchSemanticsNode().boundsInRoot.bottom <= screen - keyboard }
             assertTrue(compose.onNodeWithText("Übernehmen").fetchSemanticsNode().boundsInRoot.bottom <= screen - keyboard)
-            awaitUi { boxOf(word(700)).bottom <= top("„${word(700)}“") }
+            awaitUi { boxOf(word(700)).bottom <= paneTop() }
             val bar = compose.onNodeWithText("Genauer prüfen").fetchSemanticsNode().boundsInRoot.bottom
             assertTrue("${boxOf(word(700)).top} is below the bar that ends at $bar", boxOf(word(700)).top >= bar)
             // And back again when it goes.
             keyboard(activity, 0)
             awaitUi { field.fetchSemanticsNode().boundsInRoot.bottom > screen - keyboard }
             awaitStill()
-            assertTrue(boxOf(word(700)).let { it.top >= bar && it.bottom <= top("„${word(700)}“") })
+            assertTrue(boxOf(word(700)).let { it.top >= bar && it.bottom <= paneTop() })
         }
     }
 
@@ -541,6 +544,47 @@ class CorrectionScreenTest : EngineTestBase() {
             compose.onNodeWithText("Selbst tippen").performScrollTo().press()
             awaitStill()
             listOf("Abbrechen", "Übernehmen").forEach { assertLarge(compose.onNodeWithText(it), it) }
+        }
+    }
+
+    /** Sideways, the keyboard leaves about half of a low screen. Field and buttons fit in there, and so does the place itself. */
+    @Test
+    fun heldSidewaysTheWholePaneFitsAboveTheKeyboard() {
+        RuntimeEnvironment.setQualifiers("w891dp-h411dp-land-xhdpi")
+        stored(words("Ich habe eine Hose gekauft"))
+        inApp { activity ->
+            awaitText("Transkript")
+            scrollTo("Ich")
+            tap("Hose")
+            compose.onNodeWithText("Selbst tippen").performScrollTo().press()
+            keyboard(activity, 200 * 2)
+            val edge = compose.onRoot().fetchSemanticsNode().size.height - 200 * 2
+            awaitUi { field.fetchSemanticsNode().boundsInRoot.bottom <= edge }
+            awaitStill()
+            listOf("Übernehmen", "Abbrechen").forEach {
+                val node = compose.onNodeWithText(it).assertIsDisplayed().fetchSemanticsNode()
+                assertEquals("$it is cut off", node.size.height.toFloat(), node.boundsInRoot.height, 1f)
+                assertTrue(node.boundsInRoot.bottom <= edge)
+            }
+            val around = compose.onAllNodesWithText("Ich habe eine Hose gekauft").fetchSemanticsNodes().last()
+            assertEquals("The words around the place are cut off", around.size.height.toFloat(), around.boundsInRoot.height, 1f)
+        }
+    }
+
+    @Test
+    fun aSelectionWithAGapInItSaysSo() {
+        stored(words("Wir bringen") + words("mit").map { it.copy(startMs = 9_000, endMs = 9_300) }, gaps = listOf(SpeechGap(800, 8_900)))
+        inApp {
+            awaitText("Transkript")
+            compose.onNodeWithText("0:00–0:09 nicht verstanden · anhören").performScrollTo().press()
+            compose.onNodeWithContentDescription("Ein Wort danach dazunehmen").press()
+            compose.onNodeWithText("„mit“ und die Stelle ohne Text").assertIsDisplayed()
+            compose.onNodeWithText("Selbst tippen").press()
+            compose.onNodeWithText("Wir bringen \u00A0?\u00A0 mit").assertIsDisplayed()
+            field.performTextReplacement("den Kuchen mit")
+            compose.onNodeWithText("Übernehmen").press()
+            awaitUi { engine.shown == "Wir bringen den Kuchen mit" }
+            assertEquals(emptyList<SpeechGap>(), (state as TldhUiState.Result).transcription.gaps)
         }
     }
 

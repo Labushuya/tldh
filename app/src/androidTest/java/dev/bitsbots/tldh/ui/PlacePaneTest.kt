@@ -131,6 +131,6 @@ class PlacePaneTest {
         compose.onNode(hasSetTextAction()).performTextReplacement("an Jon")
         restoration.emulateSavedInstanceStateRestore()
         compose.onNode(hasSetTextAction()).assertTextContains("an Jon")
-        compose.onNodeWithText("„an Tonas“").assertIsDisplayed()
+        compose.onNodeWithText("Übernehmen").assertIsDisplayed()
     }
 }

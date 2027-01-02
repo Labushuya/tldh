@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -42,6 +43,8 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -167,7 +170,7 @@ internal fun PlacePane(
                         .padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Header(shown.open, playing, canPlay, onPlay, onStop, onClose)
+                    Header(shown.open, shown.typed, playing, canPlay, onPlay, onStop, onClose)
                     if (shown.typed) TypeContent(shown.open, draft, actions) else LookContent(shown.open, actions)
                 }
                 is PaneContent.Changed -> ChangeContent(shown.change, actions)
@@ -183,7 +186,7 @@ private fun Modifier.atMost(share: Float): Modifier = layout { measurable, const
 }
 
 @Composable
-private fun Header(open: OpenPlace, playing: Boolean, canPlay: Boolean, onPlay: () -> Unit, onStop: () -> Unit, onClose: () -> Unit) {
+private fun Header(open: OpenPlace, typing: Boolean, playing: Boolean, canPlay: Boolean, onPlay: () -> Unit, onStop: () -> Unit, onClose: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Column(
             Modifier
@@ -191,8 +194,13 @@ private fun Header(open: OpenPlace, playing: Boolean, canPlay: Boolean, onPlay: 
                 .semantics { liveRegion = LiveRegionMode.Polite },
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            if (typing) {
+                Surroundings(open)
+                return@Column
+            }
+            val quoted = "„${UiText.quoted(open.words.joinToString(" ") { it.text })}“"
             val title = when {
-                open.words.isNotEmpty() -> "„${UiText.quoted(open.words.joinToString(" ") { it.text })}“"
+                open.words.isNotEmpty() -> if (open.gap == null) quoted else "$quoted und die Stelle ohne Text"
                 open.byUser != null -> "Entfernt"
                 open.gap != null -> "Hier fehlt Text"
                 else -> "Hier könnte etwas fehlen"
@@ -268,30 +276,34 @@ private fun SelectionRow(open: OpenPlace, actions: PlaceActions) {
     }
 }
 
-private const val CONTEXT_WORDS = 4
+private const val LARGE_LETTERS = 1.3f
 
-/** The words around the place, so that it is always next to the field, also where the keyboard leaves no room for the text. */
+/** The place among the words around it, so that it is always next to the field, also where the keyboard leaves no room for the text. */
 @Composable
 private fun Surroundings(open: OpenPlace) {
     val words = open.text.words
-    val before = words.subList(maxOf(0, open.shown.from - CONTEXT_WORDS), open.shown.from).joinToString(" ") { it.text }
-    val after = words.subList(open.shown.to, minOf(words.size, open.shown.to + CONTEXT_WORDS)).joinToString(" ") { it.text }
-    val place = open.words.joinToString(" ") { it.text }
+    // Few enough that the place itself is never cut off.
+    val around = if (LocalDensity.current.fontScale > LARGE_LETTERS) 2 else 4
+    val before = words.subList(maxOf(0, open.shown.from - around), open.shown.from).joinToString(" ") { it.text }
+    val after = words.subList(open.shown.to, minOf(words.size, open.shown.to + around)).joinToString(" ") { it.text }
+    val place = open.units.filter { it.isStep || open.words.isEmpty() }.joinToString(" ") { unit ->
+        unit.shown.of(words).joinToString(" ") { it.text }.ifEmpty { "\u00A0?\u00A0" }
+    }
     val text = buildAnnotatedString {
-        if (open.shown.from > CONTEXT_WORDS) append("… ")
+        if (open.shown.from > around) append("… ")
         if (before.isNotEmpty()) append("$before ")
         withStyle(SpanStyle(color = TldhColors.Text, fontWeight = FontWeight.Medium, background = TldhColors.Glow.copy(alpha = 0.34f))) {
-            append(place.ifEmpty { "\u00A0\u00A0?\u00A0\u00A0" })
+            append(place)
         }
         if (after.isNotEmpty()) append(" $after")
-        if (open.shown.to + CONTEXT_WORDS < words.size) append(" …")
+        if (open.shown.to + around < words.size) append(" …")
     }
     Text(
         text,
         style = TldhType.Small,
         color = TldhColors.TextMuted,
         maxLines = 3,
-        modifier = if (place.isNotEmpty()) Modifier else Modifier.semantics { contentDescription = "Zwischen „$before“ und „$after“" }
+        modifier = if (open.words.isNotEmpty()) Modifier else Modifier.semantics { contentDescription = "Zwischen „$before“ und „$after“" }
     )
 }
 
@@ -304,11 +316,12 @@ private fun TypeContent(open: OpenPlace, draft: () -> Draft?, actions: PlaceActi
         mutableStateOf(TextFieldValue(typed, TextRange(typed.length)))
     }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
     val said = Correction.clean(field.text)
     val possible = said.isNotEmpty() || before.isNotEmpty()
-    Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Surroundings(open)
+
+    @Composable
+    fun Field(modifier: Modifier) {
+        LaunchedEffect(Unit) { focus.requestFocus() }
         // What is said in a voice note is none of the keyboard's business: it is asked not to learn from it.
         InterceptPlatformTextInput(
             interceptor = { request, next ->
@@ -343,19 +356,45 @@ private fun TypeContent(open: OpenPlace, draft: () -> Draft?, actions: PlaceActi
                     focusedContainerColor = Color.Transparent,
                     unfocusedContainerColor = Color.Transparent
                 ),
-                modifier = Modifier
+                modifier = modifier
                     .fillMaxWidth()
                     .focusRequester(focus)
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            GhostButton("Abbrechen", onClick = { actions.onType(null) }, modifier = TouchHeight, contentColor = TldhColors.Text)
-            PrimaryButton(
-                text = if (said.isEmpty() && before.isNotEmpty()) "Entfernen" else "Übernehmen",
-                onClick = { actions.onCorrect(field.text) },
-                enabled = possible,
-                modifier = Modifier.weight(1f)
-            )
+    }
+
+    @Composable
+    fun Cancel() = GhostButton("Abbrechen", onClick = { actions.onType(null) }, modifier = TouchHeight, contentColor = TldhColors.Text)
+
+    @Composable
+    fun Save(modifier: Modifier) = PrimaryButton(
+        text = if (said.isEmpty() && before.isNotEmpty()) "Entfernen" else "Übernehmen",
+        onClick = { actions.onCorrect(field.text) },
+        enabled = possible,
+        modifier = modifier
+    )
+    val largeLetters = LocalDensity.current.fontScale > LARGE_LETTERS
+    val wide = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= 560.dp
+    Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            largeLetters -> {
+                Field(Modifier)
+                Save(Modifier)
+                Cancel()
+            }
+            // A phone held sideways: with the keyboard there is hardly any height left.
+            wide -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Field(Modifier.weight(1f))
+                Cancel()
+                Save(Modifier.width(144.dp))
+            }
+            else -> {
+                Field(Modifier)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Cancel()
+                    Save(Modifier.weight(1f))
+                }
+            }
         }
     }
 }
