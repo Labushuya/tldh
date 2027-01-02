@@ -127,8 +127,9 @@ class Recognizer {
 
     // Recognizes `length` samples that begin at sample `start` of the recording, and prints them.
     void piece(const int16_t * pcm, size_t start, size_t length) {
-        if (length < kRate / 10) {
-            print_words({}, start + length);  // no word is that short, and the model refuses it
+        // No word is that short, and the model refuses it.
+        if (length < kRate / 10 || is_silent(pcm, length)) {
+            print_words({}, start + length);
             return;
         }
         samples_.resize(length);

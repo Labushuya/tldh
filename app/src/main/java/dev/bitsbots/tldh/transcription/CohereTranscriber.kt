@@ -16,7 +16,6 @@ class CohereTranscriber(override val executable: File, private val variant: Stri
     companion object {
         /** The fastest build every core of this phone can run, or null if this build of the app has none. */
         fun locate(context: Context, cpu: CpuFeatures): CohereTranscriber? = listOfNotNull(
-            ("libcohere_cli_i8mm.so" to "armv8.2-a+dotprod+fp16+i8mm").takeIf { cpu.supportsI8mmBuild },
             ("libcohere_cli_dotprod.so" to "armv8.2-a+dotprod+fp16").takeIf { cpu.supportsDotProdBuild },
             "libcohere_cli.so" to "armv8-a"
         ).firstNotNullOfOrNull { (name, variant) ->

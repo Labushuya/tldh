@@ -78,7 +78,7 @@ bash scripts/gradle.sh lintDebug testDebugUnitTest assembleDebug
 `scripts/gradle.sh` uses an installed Gradle or bootstraps one. The build cross-compiles three recognizers for arm64-v8a with NDK `27.2.12479018`:
 
 - `tinyasr-cli` ([native/tinyasr-cli](native/tinyasr-cli), TinyASR at a pinned commit plus a small patch for word confidence), see [scripts/build-tinyasr-android.sh](scripts/build-tinyasr-android.sh). Needs [rustup](https://rustup.rs); the script installs the pinned Rust version with the Android target if it is missing.
-- `cohere-cli` ([native/cohere-cli](native/cohere-cli), transcribe.cpp at a pinned commit, reduced to one model family) in three CPU variants, see [scripts/build-cohere-android.sh](scripts/build-cohere-android.sh).
+- `cohere-cli` ([native/cohere-cli](native/cohere-cli), transcribe.cpp at a pinned commit, reduced to one model family) in two CPU variants, see [scripts/build-cohere-android.sh](scripts/build-cohere-android.sh).
 - `whisper-cli` (whisper.cpp `v1.9.5`, pinned commit) in two CPU variants, see [scripts/build-whisper-android.sh](scripts/build-whisper-android.sh).
 
 Signed releases are built by CI on every version bump merged to `main` and need `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.

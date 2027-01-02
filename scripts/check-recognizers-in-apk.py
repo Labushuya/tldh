@@ -9,7 +9,7 @@ import struct
 import sys
 import zipfile
 
-NAMES = ["libtinyasr_cli.so", "libcohere_cli.so", "libcohere_cli_dotprod.so", "libcohere_cli_i8mm.so"]
+NAMES = ["libtinyasr_cli.so", "libcohere_cli.so", "libcohere_cli_dotprod.so"]
 FOLDER = "lib/arm64-v8a/"
 # cohere-cli has about 2 MB. Far more means that other model families or symbols are back in.
 MOST_BYTES = 4_000_000

@@ -49,6 +49,11 @@ inline size_t quietest(const int16_t * pcm, size_t from, size_t to) {
     return from + best * kStep + kPause / 2;
 }
 
+// Nobody speaks: no sample reaches -60 dB of full scale. Given complete silence, the model makes up a sentence.
+inline bool is_silent(const int16_t * pcm, size_t length) {
+    return std::all_of(pcm, pcm + length, [](int16_t v) { return v > -33 && v < 33; });
+}
+
 // Length of the next piece. `pcm` holds what follows, `left` samples are still to come; only the first kLongest
 // of them are looked at.
 inline size_t next_piece(const int16_t * pcm, size_t left) {

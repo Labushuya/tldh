@@ -28,12 +28,9 @@ data class WhisperModelSpec(
     }
 }
 
-data class CpuFeatures(val dotProd: Boolean, val fp16: Boolean, val i8mm: Boolean = false) {
+data class CpuFeatures(val dotProd: Boolean, val fp16: Boolean) {
     /** Matches the lib*_cli_dotprod.so builds (armv8.2-a+dotprod+fp16). */
     val supportsDotProdBuild: Boolean get() = dotProd && fp16
-
-    /** Matches libcohere_cli_i8mm.so (the same and i8mm). */
-    val supportsI8mmBuild: Boolean get() = supportsDotProdBuild && i8mm
 
     companion object {
         /** Parses /proc/cpuinfo; a feature only counts if every core lists it. */
@@ -44,7 +41,7 @@ data class CpuFeatures(val dotProd: Boolean, val fp16: Boolean, val i8mm: Boolea
                 .toList()
             if (featureSets.isEmpty()) return CpuFeatures(dotProd = false, fp16 = false)
             val common = featureSets.reduce { acc, set -> acc intersect set }
-            return CpuFeatures(dotProd = "asimddp" in common, fp16 = "asimdhp" in common, i8mm = "i8mm" in common)
+            return CpuFeatures(dotProd = "asimddp" in common, fp16 = "asimdhp" in common)
         }
     }
 }

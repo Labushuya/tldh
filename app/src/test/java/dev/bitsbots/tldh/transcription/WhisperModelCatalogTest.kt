@@ -42,14 +42,6 @@ class WhisperModelCatalogTest {
         assertFalse(CpuFeatures.parse("").supportsDotProdBuild)
     }
 
-    @Test fun i8mmCountsOnlyTogetherWithTheRestAndOnEveryCore() {
-        val newest = modernCpuinfo.replace("asimddp", "asimddp i8mm bf16")
-        assertTrue(CpuFeatures.parse(newest).supportsI8mmBuild)
-        assertFalse(CpuFeatures.parse(modernCpuinfo).supportsI8mmBuild)
-        assertFalse(CpuFeatures.parse("$newest\n\n$modernCpuinfo").supportsI8mmBuild)
-        assertFalse(CpuFeatures.parse(oldCpuinfo.replace("crc32", "crc32 i8mm")).supportsI8mmBuild)
-    }
-
     @Test fun recommendsSmallOnlyForFastCpuWithEnoughRam() {
         val modern = CpuFeatures.parse(modernCpuinfo)
         assertEquals(WhisperModelCatalog.small, WhisperModelCatalog.recommendedFor(DeviceProfile(16 * gib, modern, arm64 = true)))

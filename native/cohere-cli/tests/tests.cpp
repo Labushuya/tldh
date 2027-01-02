@@ -68,6 +68,9 @@ static void pieces() {
         sum += length;
     }
     CHECK(sum == pcm.size());
+    // The quietest speech is no silence, a soft hiss from the decoder is.
+    CHECK(is_silent(std::vector<int16_t>(1000, 0).data(), 1000) && is_silent(std::vector<int16_t>{ 3, -32, 32 }.data(), 3));
+    CHECK(!is_silent(std::vector<int16_t>{ 0, 0, -33 }.data(), 3) && !is_silent(pcm.data() + 20 * kRate, kRate * 2));
 }
 
 static void second_tries() {

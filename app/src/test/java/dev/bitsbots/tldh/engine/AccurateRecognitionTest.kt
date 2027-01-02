@@ -4,6 +4,8 @@ import dev.bitsbots.tldh.device.DeviceTier
 import dev.bitsbots.tldh.job.JobStatus
 import dev.bitsbots.tldh.job.JobStore
 import dev.bitsbots.tldh.transcription.CohereNano
+import dev.bitsbots.tldh.transcription.CohereTranscriber
+import dev.bitsbots.tldh.transcription.CpuFeatures
 import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.TestOutcome
 import dev.bitsbots.tldh.transcription.TestSounds
@@ -70,6 +72,19 @@ class AccurateRecognitionTest : EngineTestBase() {
         assertEquals(emptyList<String>(), runs())
         engine.useInstalledModel(WhisperModelCatalog.base)
         assertEquals("whisper.cpp", awaitState<TldhUiState.Result>().transcription.engine)
+    }
+
+    @Test
+    fun theFastBuildIsTakenOnlyIfEveryCoreCanRunIt() {
+        val lib = File(app.applicationInfo.nativeLibraryDir)
+        val builds = listOf("libcohere_cli.so", "libcohere_cli_dotprod.so").map { File(lib, it) }
+        builds[0].copyTo(builds[1], overwrite = true).setExecutable(true)
+        fun taken(dotProd: Boolean, fp16: Boolean) = CohereTranscriber.locate(app, CpuFeatures(dotProd, fp16))?.executable
+        assertEquals(builds[1], taken(dotProd = true, fp16 = true))
+        assertEquals(builds[0], taken(dotProd = true, fp16 = false))
+        assertEquals(builds[0], taken(dotProd = false, fp16 = false))
+        builds.forEach { it.delete() }
+        assertNull("A build of the app without it", taken(dotProd = true, fp16 = true))
     }
 
     // --- The result ---

@@ -169,9 +169,9 @@ class RecognitionModelStore(
     private class Piece(val bytes: ByteArray, val fromStart: Boolean = false)
 
     /**
-     * What the server sends for [url], from byte [from] on if it can do that. Connecting and reading do not react when a coroutine is cancelled, so
-     * they have a thread of their own. Cancelling leaves that thread behind: it holds no file, nobody takes
-     * what it still receives, and it ends at the latest with its time limit.
+     * What the server sends for [url], from byte [from] on if it can do that. Connecting and reading do not react
+     * when a coroutine is cancelled, so they have a thread of their own. Cancelling leaves that thread behind: it
+     * holds no file, nobody takes what it still receives, and it ends at the latest with its time limit.
      */
     private fun received(url: String, from: Long): Flow<Piece> = callbackFlow {
         val connection = open(url).apply {

@@ -64,7 +64,7 @@ On a phone with 6 GB or more:
 1. Settings → "Genau", on mobile data: "Ohne WLAN laden?" comes, and "Nicht jetzt" loads nothing. On Wi-Fi it loads at once (335 MB).
 2. Tap "Abbrechen" halfway: the download stops at once, and the settings say "Nicht vollständig geladen". Tap "Genau" again: it goes on from there. The same with flight mode instead of "Abbrechen", and with `adb shell am force-stop $PKG`.
 3. After loading: "Kurzer Test läuft", then "Aktiv", and "Dein Handy" names the speed.
-4. Share notes of 20 s, 5 min and close to 15 min. The progress moves piece by piece. "Technische Details" names transcribe.cpp, the variant (i8mm or dotprod on newer phones) and the threads. Compare the text at about 0:25, 0:50 and so on with the recording: no word is missing or doubled.
+4. Share notes of 20 s, 5 min and close to 15 min. The progress moves piece by piece. "Technische Details" names transcribe.cpp, the variant (dotprod on phones since about 2019) and the threads. Compare the text at about 0:25, 0:50 and so on with the recording: no word is missing or doubled.
 5. Listen to single words at the end of the long note: the word is in the snippet.
 6. While the long note runs, scroll in another app and turn the display off: no stutter, and it goes on. `adb shell dumpsys meminfo` shows at most about 650 MB for `libcohere_cli`.
 7. Power saving mode on, share a note: "Energiesparmodus ist an". "Trotzdem versuchen" starts it.

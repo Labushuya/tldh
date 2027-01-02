@@ -1,17 +1,3 @@
-diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index edb900f..d9799e5 100644
---- a/ggml/src/ggml-cpu/ggml-cpu.c
-+++ b/ggml/src/ggml-cpu/ggml-cpu.c
-@@ -43,7 +43,8 @@
- #include <omp.h>
- #endif
- 
--#if defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8)
-+// tl;dh: also with MATMUL_INT8. Its kernels are for quantized weights; the attention is F32, which llamafile does faster.
-+#if defined(__ARM_FEATURE_SVE)
- #undef GGML_USE_LLAMAFILE
- #endif
- 
 diff --git a/src/arch/cohere_v2/model.cpp b/src/arch/cohere_v2/model.cpp
 index c4386b3..ef1bfa7 100644
 --- a/src/arch/cohere_v2/model.cpp

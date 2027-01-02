@@ -5,7 +5,7 @@
 # The app picks a variant from what /proc/cpuinfo lists for every core; the first one runs on every arm64 phone:
 #   libcohere_cli.so          baseline armv8-a
 #   libcohere_cli_dotprod.so  armv8.2-a + dotprod + fp16, phones since ~2019
-#   libcohere_cli_i8mm.so     the same + i8mm, phones since ~2022
+# A third one with i8mm was no faster on an Arm computer that has it (13.3 s for 134 s of audio, both).
 #
 # Usage: build-cohere-android.sh <ndk-dir> <out-jnilibs-dir> <work-dir>
 # NATIVE_JOBS limits the number of compilers running at once.
@@ -21,7 +21,6 @@ PAGE_SIZE="16384"
 VARIANTS=(
   "libcohere_cli.so:"
   "libcohere_cli_dotprod.so:armv8.2-a+dotprod+fp16"
-  "libcohere_cli_i8mm.so:armv8.2-a+dotprod+fp16+i8mm"
 )
 
 # TRANSCRIBE_COMMIT, COHERE_CLI, COHERE_CLI_FILES and fetch_transcribe
