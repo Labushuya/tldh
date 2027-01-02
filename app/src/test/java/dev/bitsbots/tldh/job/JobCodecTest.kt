@@ -1,6 +1,10 @@
 package dev.bitsbots.tldh.job
 
+import dev.bitsbots.tldh.analysis.Correction
+import dev.bitsbots.tldh.analysis.TextPlace
+import dev.bitsbots.tldh.analysis.WordRange
 import dev.bitsbots.tldh.transcription.SpeechGap
+import dev.bitsbots.tldh.transcription.TimeSpan
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -38,7 +42,11 @@ class JobCodecTest {
         modelName = "Base (schnell)",
         elapsedMs = 9_000L,
         resultOpens = 2,
-        corrections = mapOf(0 to "Bohreraufsatz"),
+        corrections = listOf(
+            Correction(quick = WordRange(0, 1), accurate = null, text = "Bohraufsatz", span = TimeSpan(1_000, 2_100)),
+            Correction(quick = null, accurate = WordRange(2, 2), text = "", span = null, confirmed = true),
+            Correction(quick = WordRange(1, 2), accurate = null, text = "", span = TimeSpan(2_100, 2_400), declined = true)
+        ),
         check = CheckRecord(
             status = CheckStatus.DONE,
             attempts = 2,
@@ -54,6 +62,9 @@ class JobCodecTest {
             )
         )
     )
+
+    /** Without the second text, a place in it means nothing. */
+    private fun unchecked() = sample().run { copy(check = null, corrections = corrections.map { it.copy(accurate = null) }) }
 
     @Test
     fun roundTripKeepsEveryField() {
@@ -81,10 +92,56 @@ class JobCodecTest {
         assertEquals(sample().copy(possibleGaps = emptyList()), JobCodec.decode(older))
     }
 
+    private fun changed(change: org.json.JSONObject.() -> Unit) = JobCodec.decode(org.json.JSONObject(JobCodec.encode(sample())).apply(change).toString())
+
+    /** Until now the field was only reserved: an empty object in every file, or missing. */
+    @Test
+    fun stateFromBeforeThereWereCorrectionsStaysReadable() {
+        assertEquals(sample().copy(corrections = emptyList()), changed { put("corrections", org.json.JSONObject()) })
+        assertEquals(sample().copy(corrections = emptyList()), changed { remove("corrections") })
+    }
+
+    @Test
+    fun anUnreadableCorrectionCostsNeitherTheTextNorTheOthers() {
+        assertEquals(sample().copy(corrections = emptyList()), changed { put("corrections", "later") })
+        val all = sample().corrections
+        listOf<org.json.JSONObject.() -> Unit>(
+            { remove("text") },
+            { put("quick", org.json.JSONArray(listOf(3))) },
+            { put("quick", org.json.JSONArray(listOf(5, 2))) },
+            { put("quick", org.json.JSONArray(listOf(-1, 2))) },
+            { put("time", org.json.JSONArray(listOf(9, 1))) }
+        ).forEach { damage ->
+            assertEquals(sample().copy(corrections = all.drop(1)), changed { getJSONArray("corrections").getJSONObject(0).damage() })
+        }
+        assertEquals(sample().copy(corrections = all.take(2)), changed { getJSONArray("corrections").put(2, 7) })
+    }
+
+    /** Then the user is asked where it belongs, instead of it landing at some other words. */
+    @Test
+    fun aCorrectionWhoseWordsAreGoneLosesItsPlaceButNotItsText() {
+        val (first, second, third) = sample().corrections
+        assertEquals(
+            unchecked().copy(corrections = listOf(first, second.copy(accurate = null), third)),
+            changed { getJSONObject("check").put("status", "later") }
+        )
+        assertEquals(first.copy(quick = null), changed { getJSONArray("corrections").getJSONObject(0).put("quick", org.json.JSONArray(listOf(7, 8))) }!!.corrections.first())
+    }
+
+    @Test
+    fun whatIsBeingTypedSurvivesARoundTrip() {
+        val drafts = Drafts(quick = Draft(TextPlace(WordRange(3, 5), TimeSpan(900, 1_400)), typed = "fünf\n Uhr"), accurate = Draft(TextPlace(WordRange(2, 2), null)))
+        assertEquals(drafts, DraftCodec.decode(DraftCodec.encode(drafts)!!))
+        assertEquals(Drafts(), DraftCodec.decode("{ not json"))
+        assertNull("Nothing to keep", DraftCodec.encode(Drafts()))
+        val half = org.json.JSONObject(DraftCodec.encode(drafts)!!).apply { getJSONObject("QUICK").remove("words") }.toString()
+        assertEquals(Drafts(accurate = drafts.accurate), DraftCodec.decode(half))
+    }
+
     @Test
     fun everyStateOfTheCheckSurvivesARoundTrip() {
         (listOf(CheckRecord(CheckStatus.OPEN, attempts = 1)) + CheckStop.entries.map { CheckRecord(CheckStatus.STOPPED, 2, it) } + null).forEach { check ->
-            val record = sample().copy(check = check)
+            val record = sample().copy(check = check, corrections = emptyList())
             assertEquals(record, JobCodec.decode(JobCodec.encode(record)))
         }
     }
@@ -92,14 +149,14 @@ class JobCodecTest {
     @Test
     fun stateFromBeforeTheSecondPassStaysReadable() {
         val old = org.json.JSONObject(JobCodec.encode(sample())).apply { remove("check") }.toString()
-        assertEquals(sample().copy(check = null), JobCodec.decode(old))
+        assertEquals(unchecked(), JobCodec.decode(old))
     }
 
     @Test
     fun anUnreadableCheckDoesNotCostTheResult() {
         fun with(change: org.json.JSONObject.() -> Unit) = org.json.JSONObject(JobCodec.encode(sample())).apply { getJSONObject("check").change() }.toString()
         listOf(with { put("status", "later") }, with { remove("result") }, with { put("attempts", -1) }, with { getJSONObject("result").put("words", "none") })
-            .forEach { assertEquals(sample().copy(check = null), JobCodec.decode(it)) }
+            .forEach { assertEquals(unchecked(), JobCodec.decode(it)) }
     }
 
     @Test

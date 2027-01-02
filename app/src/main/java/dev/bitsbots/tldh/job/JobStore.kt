@@ -15,7 +15,8 @@ class JobStorageException(message: String, cause: Throwable? = null) : IOExcepti
 class Recovery(val record: JobRecord, val action: RecoveryAction)
 
 /**
- * Jobs live in [root], one folder per voice note: a working copy of the audio (PCM) and state.json.
+ * Jobs live in [root], one folder per voice note: a working copy of the audio (PCM), state.json and, while somebody
+ * is correcting a place, draft.json.
  * Nothing here reads or writes the original audio; it is only decoded once, when the job starts.
  *
  * Blocking file access: call from Dispatchers.IO. [retire] is the one exception, a single rename
@@ -48,17 +49,35 @@ class JobStore(
      * Atomic: written to a temporary file, synced, then renamed over state.json. Never creates the
      * job folder, so a job that was already ended cannot be brought back by a late write.
      */
-    fun write(record: JobRecord) {
-        val dir = dirOf(record.id)
+    fun write(record: JobRecord) = write(record.id, STATE_NAME, JobCodec.encode(record))
+
+    /** What somebody is typing right now. An empty [drafts] removes the file. */
+    fun writeDrafts(id: String, drafts: Drafts) {
+        val text = DraftCodec.encode(drafts)
+        if (text != null) write(id, DRAFTS_NAME, text) else JobFileGuard.delete(dirOf(id), File(dirOf(id), DRAFTS_NAME))
+    }
+
+    /** Nothing if there is nothing, or if it cannot be read: what was typed is not worth losing the result for. */
+    fun readDrafts(id: String): Drafts {
+        val file = File(dirOf(id), DRAFTS_NAME)
+        if (!file.isFile || file.length() > MAX_STATE_BYTES) return Drafts()
+        return runCatching { DraftCodec.decode(whileHeld { file.readText(Charsets.UTF_8) }) }.getOrDefault(Drafts())
+    }
+
+    private fun write(id: String, name: String, text: String) {
+        val dir = dirOf(id)
         if (!dir.isDirectory) throw JobStorageException("Auftrag ist bereits beendet.")
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        // It would not be read again, and the last state that was stored is worth more than this one.
+        if (bytes.size > MAX_STATE_BYTES) throw JobStorageException("Auftrag ist zu groß.")
         try {
-            val tmp = File(dir, STATE_TMP).toPath()
+            val tmp = File(dir, "$name.tmp").toPath()
             FileOutputStream(tmp.toFile()).use { out ->
-                out.write(JobCodec.encode(record).toByteArray(Charsets.UTF_8))
+                out.write(bytes)
                 out.flush()
                 out.fd.sync()
             }
-            val target = File(dir, STATE_NAME).toPath()
+            val target = File(dir, name).toPath()
             whileHeld {
                 try {
                     Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -178,7 +197,8 @@ class JobStore(
     companion object {
         const val PCM_NAME = "tldh-transcription-16k-mono.pcm"
         const val STATE_NAME = "state.json"
-        private const val STATE_TMP = "state.json.tmp"
+        private const val STATE_TMP = "$STATE_NAME.tmp"
+        const val DRAFTS_NAME = "draft.json"
         private const val TRASH_PREFIX = ".trash-"
         private const val LEGACY_PREFIX = "tldh-session-"
         private const val MAX_STATE_BYTES = 2L * 1024L * 1024L
