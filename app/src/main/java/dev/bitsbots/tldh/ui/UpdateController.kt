@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import dev.bitsbots.tldh.updates.ApkInstaller
 import dev.bitsbots.tldh.updates.GitHubReleaseClient
+import dev.bitsbots.tldh.updates.SemVer
 import dev.bitsbots.tldh.updates.StableReleaseSelector
 import dev.bitsbots.tldh.updates.StableUpdate
 import dev.bitsbots.tldh.updates.UpdateDownloadGuard
@@ -24,6 +25,9 @@ sealed interface UpdateUiState {
     data object Idle : UpdateUiState
     data object Checking : UpdateUiState
     data object UpToDate : UpdateUiState
+
+    /** There is a newer [version], but it does not install on this phone's Android. */
+    data class NeedsNewerAndroid(val version: SemVer) : UpdateUiState
     data class Available(val update: StableUpdate) : UpdateUiState
     data class Downloading(val update: StableUpdate, val progress: Float) : UpdateUiState
     data class ReadyToInstall(val update: StableUpdate, val apkFile: File) : UpdateUiState
@@ -58,9 +62,13 @@ class UpdateController(
         scope.launch {
             current = UpdateUiState.Checking
             current = try {
-                val releases = GitHubReleaseClient(repositorySlug).fetchStableReleases()
-                val update = StableReleaseSelector().select(appVersion, releases)
-                if (update == null) UpdateUiState.UpToDate else UpdateUiState.Available(update)
+                val releases = GitHubReleaseClient(repositorySlug).fetchStableReleases(newerThan = appVersion)
+                val (update, needsNewerAndroid) = StableReleaseSelector(Build.VERSION.SDK_INT).choose(appVersion, releases)
+                when {
+                    update != null -> UpdateUiState.Available(update)
+                    needsNewerAndroid != null -> UpdateUiState.NeedsNewerAndroid(needsNewerAndroid)
+                    else -> UpdateUiState.UpToDate
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {

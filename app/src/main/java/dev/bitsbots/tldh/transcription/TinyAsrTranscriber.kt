@@ -31,6 +31,7 @@ class TinyAsrTranscriber(override val executable: File) : SpeechRecognizer {
             request = request,
             onStarted = listener.onStarted,
             onStdout = { line ->
+                if (line == TinyAsrOutput.READY) listener.onReady()
                 output.accept(line)?.let { piece ->
                     if (piece.text.isNotEmpty()) listener.onText(piece.text)
                     listener.onProgress((piece.positionMs * 100 / audioMs).toInt().coerceIn(0, 100))
@@ -50,6 +51,10 @@ class TinyAsrTranscriber(override val executable: File) : SpeechRecognizer {
 /** Collects what tinyasr-cli prints, one JSON object per line; the format is described in its main.rs. */
 internal class TinyAsrOutput {
     class Piece(val text: String, val positionMs: Long)
+
+    companion object {
+        const val READY = """{"type":"ready"}"""
+    }
 
     private val words = mutableListOf<TranscriptWord>()
     private var speech: List<TimeSpan>? = null

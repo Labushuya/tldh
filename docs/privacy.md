@@ -21,9 +21,11 @@ The model download:
 
 Audio is never uploaded. Transcription runs entirely on the device.
 
+After the download tl;dh tries the model on a short German sentence that comes with the app. The result (passed or not, and how long one minute of audio takes) is kept in the app's settings and deleted with the model. It contains nothing from a voice note. A voice note of at least 30 seconds updates the time.
+
 The update check:
 
-- queries GitHub Releases for the configured repository
+- queries GitHub Releases for the configured repository, including the checksums and the lowest Android version of a release
 - ignores draft/prerelease/yanked releases
 - selects a stable SemVer release with exact `tldh-<version>.apk`
 - verifies SHA256 before install handoff
@@ -72,6 +74,8 @@ Transcription and downloads run in an app-wide engine. While something is runnin
 When a summary finishes while tl;dh is not visible, it posts a "Zusammenfassung fertig" notification. Notifications contain only generic text, never words from the voice note. On Android 13+ the notification permission is requested once, when background work first starts; if it is denied, work still continues without visible notifications.
 
 While a voice note is recognized, tl;dh notes every 2 seconds whether the display is on, whether the app is visible, which CPU cores the recognition uses and how fast the core clusters clock. It reads only its own process entries in `/proc` and the public cpufreq values, needs no permission and records nothing about other apps. The numbers are shown under "Technische Details" of the result and are deleted with the session; nothing is sent anywhere.
+
+Before each run tl;dh asks Android how much memory is free, how warm the phone is and whether power saving mode is on, to decide whether the recognition may start and with how many threads. These values need no permission, are not stored and are not sent anywhere.
 
 If battery use is set to "restricted" or notifications are off, the settings and the processing screen say so and link to the system page where it can be changed. tl;dh does not ask for an exemption from battery optimization.
 

@@ -1,9 +1,11 @@
 package dev.bitsbots.tldh.engine
 
+import android.app.ActivityManager
 import android.app.Application
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Looper
+import android.os.PowerManager
 import androidx.test.core.app.ApplicationProvider
 import dev.bitsbots.tldh.job.JobMeta
 import dev.bitsbots.tldh.job.JobRecord
@@ -27,6 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowBuild
 import org.robolectric.shadows.ShadowMediaExtractor
 import org.robolectric.shadows.util.DataSource
 import java.io.File
@@ -54,12 +57,14 @@ abstract class EngineTestBase {
         FakeWhisper.installTo(File(lib, "libwhisper_cli.so"))
         FakeWhisper.installTo(File(lib, "libtinyasr_cli.so"))
         quickOutput(QUICK_WORDS, QUICK_DONE)
+        selfTestOutput(SELF_TEST_WORDS, QUICK_DONE)
         app.applicationInfo.nativeLibraryDir = lib.absolutePath
         jobs = File(app.noBackupFilesDir, "jobs")
         RecognitionModelStore.checksum = { file ->
             if (file in damagedFiles) "changed" else RecognitionModels.all.flatMap { it.files }.first { it.fileName == file.name }.sha256
         }
         installModel()
+        phone()
         whisper("ok")
         killProcess()
     }
@@ -84,6 +89,22 @@ abstract class EngineTestBase {
         shadowOf(app).clearStartedServices()
     }
 
+    /** What the phone reports. Without arguments one with 8 GB of which half is free, cool and not saving power. */
+    protected fun phone(ramGb: Double = 7.4, freeMb: Long = 4_000, lowMemory: Boolean = false, heat: Int = 0, powerSave: Boolean = false) {
+        shadowOf(app.getSystemService(ActivityManager::class.java)).setMemoryInfo(
+            ActivityManager.MemoryInfo().also {
+                it.totalMem = (ramGb * 1024 * 1024 * 1024).toLong()
+                it.availMem = freeMb * 1024 * 1024
+                it.lowMemory = lowMemory
+                it.threshold = 216L * 1024 * 1024
+            }
+        )
+        ShadowBuild.setSupportedAbis(arrayOf("arm64-v8a"))
+        val power = shadowOf(app.getSystemService(PowerManager::class.java))
+        power.setCurrentThermalStatus(heat)
+        power.setIsPowerSaveMode(powerSave)
+    }
+
     /** Files of the right size without content; [RecognitionModelStore.checksum] takes them for the real ones. */
     protected fun installModel(model: RecognitionModel = WhisperModelCatalog.base) = model.files.forEach { file ->
         val target = modelFile(model, file).apply { parentFile!!.mkdirs() }
@@ -103,6 +124,9 @@ abstract class EngineTestBase {
 
     /** What the fake tinyasr-cli prints, line by line. */
     protected fun quickOutput(vararg lines: String) = File(lib, "tinyasr-output.txt").writeText(lines.joinToString("\n"))
+
+    /** The same for the sentence on which the app tries a new recognition. */
+    protected fun selfTestOutput(vararg lines: String) = File(lib, "tinyasr-self-test.txt").writeText(lines.joinToString("\n"))
 
     /** Whether a tinyasr-cli has run to its end instead of being killed. */
     protected fun quickEnded() = File(lib, "tinyasr-ended").isFile
@@ -223,6 +247,11 @@ abstract class EngineTestBase {
             """{"text":"Grüße,","start":0.12,"end":0.48,"p":0.9500},{"text":"bis","start":0.48,"end":0.60,"p":0.9900},""" +
             """{"text":"17:30","start":0.60,"end":0.88,"p":0.2100},{"text":"Uhr.","start":0.88,"end":1.00,"p":0.9100}]}"""
         const val QUICK_DONE = """{"type":"done"}"""
+        const val SELF_TEST_WORDS = """{"type":"words","position":12.00,"words":[""" +
+            """{"text":"Er","start":0.1,"end":0.2,"p":0.99},{"text":"schrieb","start":0.2,"end":0.5,"p":0.99},""" +
+            """{"text":"Geschichten,","start":0.5,"end":1.0,"p":0.99},{"text":"wunderbare","start":1.0,"end":1.5,"p":0.99},""" +
+            """{"text":"Geschichten","start":1.5,"end":2.0,"p":0.99},{"text":"zu","start":2.0,"end":2.1,"p":0.99},""" +
+            """{"text":"ihren","start":2.1,"end":2.3,"p":0.99},{"text":"Bildern.","start":2.3,"end":2.9,"p":0.99}]}"""
         const val DAY_MS = 24L * 60L * 60L * 1000L
     }
 }

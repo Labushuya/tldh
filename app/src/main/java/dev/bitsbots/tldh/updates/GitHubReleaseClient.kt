@@ -4,16 +4,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.max
 
+/** release-manifest.json of a release, written by scripts/create-release-manifest.sh. */
+internal object ReleaseManifest {
+    /** Null if the manifest does not say, or is not readable: then the release is offered as before. */
+    fun minSdk(text: String): Int? = runCatching { JSONObject(text).getInt("minSdk") }.getOrNull()?.takeIf { it > 0 }
+}
+
 class GitHubReleaseClient(
     private val repositorySlug: String
 ) {
-    suspend fun fetchStableReleases(): List<GitHubRelease> = withContext(Dispatchers.IO) {
+    /** @param newerThan the installed version; only of newer releases it matters what they need. */
+    suspend fun fetchStableReleases(newerThan: String): List<GitHubRelease> = withContext(Dispatchers.IO) {
         require(repositorySlug.contains('/')) { "GitHub Repository ist nicht konfiguriert." }
         val response = getText("https://api.github.com/repos/$repositorySlug/releases?per_page=30")
         val releases = JSONArray(response)
@@ -21,13 +29,15 @@ class GitHubReleaseClient(
             for (index in 0 until releases.length()) {
                 val releaseJson = releases.getJSONObject(index)
                 val assetsJson = releaseJson.getJSONArray("assets")
-                val checksumUrl = (0 until assetsJson.length())
+                fun urlOf(name: String): String? = (0 until assetsJson.length())
                     .asSequence()
                     .map { assetsJson.getJSONObject(it) }
-                    .firstOrNull { it.optString("name") == "SHA256SUMS.txt" }
+                    .firstOrNull { it.optString("name") == name }
                     ?.optString("browser_download_url")
                     ?.takeIf { it.isNotBlank() }
-                val checksums = checksumUrl?.let { parseChecksumFile(getText(it)) }.orEmpty()
+                val checksums = urlOf("SHA256SUMS.txt")?.let { parseChecksumFile(getText(it)) }.orEmpty()
+                val newer = isNewer(releaseJson.optString("tag_name"), newerThan)
+                val minSdk = if (newer) urlOf("release-manifest.json")?.let { ReleaseManifest.minSdk(getText(it)) } else null
                 val assets = buildList {
                     for (assetIndex in 0 until assetsJson.length()) {
                         val assetJson = assetsJson.getJSONObject(assetIndex)
@@ -51,11 +61,17 @@ class GitHubReleaseClient(
                         draft = releaseJson.optBoolean("draft", true),
                         prerelease = releaseJson.optBoolean("prerelease", true),
                         yanked = body.contains("yanked: true", ignoreCase = true) || body.contains("[yanked]", ignoreCase = true),
-                        assets = assets
+                        assets = assets,
+                        minSdk = minSdk
                     )
                 )
             }
         }
+    }
+
+    private fun isNewer(tag: String, installed: String): Boolean {
+        val version = SemVer.parse(tag) ?: return false
+        return SemVer.parse(installed.substringBefore('-'))?.let { version > it } ?: true
     }
 
     suspend fun downloadAsset(asset: ReleaseAsset, destinationDir: File, progress: (Float) -> Unit): File = withContext(Dispatchers.IO) {

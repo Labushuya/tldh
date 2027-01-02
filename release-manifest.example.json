@@ -2,7 +2,7 @@
   "version": "0.2.5",
   "versionCode": 205,
   "channel": "stable",
-  "minSdk": 28,
+  "minSdk": 29,
   "targetSdk": 36,
   "apk": {
     "name": "tldh-0.2.5.apk",

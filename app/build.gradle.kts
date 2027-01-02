@@ -90,7 +90,8 @@ android {
 
     defaultConfig {
         applicationId = "dev.bitsbots.tldh"
-        minSdk = 28
+        // Also read by scripts/create-release-manifest.sh, so the updater knows who can install a release.
+        minSdk = 29
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName

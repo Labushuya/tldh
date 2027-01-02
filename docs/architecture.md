@@ -59,7 +59,20 @@ Close result → job folder removed (retire, then delete) → Start with confirm
 - Files of a model that is not complete count as used storage and can be deleted in the settings.
 - Output that is cut off or unreadable is a failed run, never a shortened transcript. A word without a probability counts as unsure.
 - `RecognitionResult.speech` is optional: where the recognizer's own voice detection hears speech. `SpeechGaps` uses it if it is there and works without it.
-- The thread rule (cores with at least 70 % of the top clock, 2 to 6) is the same for all recognizers.
+- How many threads a recognizer gets is decided in one place for all of them, see "What the phone can take on".
+
+### What the phone can take on
+
+tl;dh goes by what is free at the moment, not by the data sheet. All limits are in `device/DeviceLimits.kt`, each with its reason; the rules in `device/RunCheck.kt` are pure functions, `device/Phone.kt` reads the values.
+
+- **Tier** from the hardware alone: "Voll" from 6 GB on, 64-bit and not marked as a low-memory device, otherwise "Basis". A recognition can ask for "Voll" (`PhoneNeeds.fullTier`). None does yet; the check is there for a later, larger one.
+- **Before every run** (`TldhEngine.phoneReady`): is there enough memory for this recognition, and is the phone cool enough? Too little memory leads to `Interrupted` and counts as no attempt. With Whisper the user can start anyway, because it was there before this check. A phone that is too hot lets the run wait and starts it by itself once it has cooled down; that is no attempt either.
+- **Threads**: the fast cores, but at least two cores stay free, and TinyASR gets no more than three. A warm phone gets half of them.
+- **Priority**: on Linux each thread has its own nice value, and a new process takes over that of the thread that starts it. `CliProcess.startBehindTheApp` therefore starts recognizers from a thread of their own with nice 5. The value stays below 10, from which on older Android versions move a thread into the background group (often slow cores only). The child stays in the app's CPU group. `ChildPriorityTest` checks that on a device, and the technical details show both.
+- **One at a time**: a mutex is held while a recognizer runs, until its process has ended. Recognizers that outlived an earlier app process are ended at the start.
+- **Self-test** (`transcription/SelfTest.kt`) after loading a model: a sentence that comes with the app, three times in a row. The main words must be there, and the time gives "Dieses Handy braucht für 1 Minute Audio etwa …". If it fails, the recognition used before stays in use, and a waiting voice note asks. With a voice note waiting, the test ends after 8 seconds without a verdict, and a new voice note ends it at once. It never starts by itself: a test that took the app down is noted as failed on the next start and not repeated.
+
+A running recognizer is not paused when the phone gets hot. It would have to be stopped with SIGSTOP, and a stopped process does not notice that the app is gone. Android normally ends it together with the app, but that is not certain on every phone, and it would keep its memory.
 
 ### Speech without words
 

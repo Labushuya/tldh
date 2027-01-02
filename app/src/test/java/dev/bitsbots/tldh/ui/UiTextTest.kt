@@ -120,4 +120,16 @@ class UiTextTest {
         )
         assertEquals(listOf(MarkSpan(22, 24, true)), marks)
     }
+
+    @Test
+    fun speedIsToldInPlainWords() {
+        fun time(ms: Long) = UiText.speed(ms).removePrefix("Dieses Handy braucht für 1 Minute Audio etwa ")
+        assertEquals("Dieses Handy braucht für 1 Minute Audio etwa 15 Sekunden.", UiText.speed(15_200))
+        assertEquals("1 Sekunde.", time(200))
+        assertEquals("2 Sekunden.", time(1_700))
+        assertEquals("25 Sekunden.", time(23_000))
+        assertEquals("1 Minute.", time(59_000))
+        assertEquals("1:20 Minuten.", time(81_000))
+        assertEquals("2:05 Minuten.", time(126_000))
+    }
 }

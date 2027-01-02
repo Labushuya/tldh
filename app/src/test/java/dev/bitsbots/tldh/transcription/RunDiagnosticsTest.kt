@@ -162,9 +162,9 @@ class RunDiagnosticsTest {
 
     @Test
     fun parsesThreadStatWithSpacesInName() {
-        val line = "4242 (ggml worker 3) R 4200 4200 0 0 -1 4194368 120 0 0 0 1500 30 0 0 20 0 6 0 98765 " +
+        val line = "4242 (ggml worker 3) R 4200 4200 0 0 -1 4194368 120 0 0 0 1500 30 0 0 25 5 6 0 98765 " +
             "123456789 4567 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 6 0 0 0 0 0"
-        assertEquals(ProcStat('R', 6), ProcStat.parse(line))
+        assertEquals(ProcStat('R', 6, nice = 5), ProcStat.parse(line))
         assertNull(ProcStat.parse("garbage"))
     }
 }

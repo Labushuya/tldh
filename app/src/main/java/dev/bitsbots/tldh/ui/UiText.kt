@@ -78,6 +78,19 @@ object UiText {
         return if (seconds < 60) "in $seconds s transkribiert" else "in %d:%02d min transkribiert".format(Locale.GERMANY, seconds / 60, seconds % 60)
     }
 
+    /** How fast a recognition is here, as a sentence. */
+    fun speed(msPerMinute: Long): String {
+        val seconds = ((msPerMinute + 500L) / 1000L).coerceAtLeast(1L)
+        // From 20 s on in steps of 5: the time is not more exact than that.
+        val rounded = if (seconds < 20) seconds else (seconds + 2) / 5 * 5
+        return "Dieses Handy braucht für 1 Minute Audio etwa " + when {
+            rounded == 1L -> "1 Sekunde."
+            rounded < 60 -> "$rounded Sekunden."
+            rounded == 60L -> "1 Minute."
+            else -> "%d:%02d Minuten.".format(Locale.GERMANY, rounded / 60, rounded % 60)
+        }
+    }
+
     /** Remaining seconds, extrapolated from the share already done; null while too early to say. */
     fun estimateRemainingSeconds(progress: Int, elapsedMs: Long): Int? {
         if (progress < 5 || progress >= 100 || elapsedMs < 1_500L) return null

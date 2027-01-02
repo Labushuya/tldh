@@ -24,6 +24,8 @@ if not re.fullmatch(r"\d+\.\d+\.\d+", version):
     errors.append("version must be SemVer without leading v")
 if not isinstance(manifest.get("versionCode"), int) or manifest.get("versionCode", 0) <= 0:
     errors.append("versionCode must be a positive integer")
+if not isinstance(manifest.get("minSdk"), int) or manifest.get("minSdk", 0) <= 0:
+    errors.append("minSdk must be a positive integer")
 if manifest.get("channel") != "stable":
     errors.append("channel must be stable")
 if manifest.get("yanked") is not False:

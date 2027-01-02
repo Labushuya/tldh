@@ -1,12 +1,16 @@
 package dev.bitsbots.tldh.engine
 
 import android.media.MediaCodec
+import dev.bitsbots.tldh.device.RunVerdict
 import dev.bitsbots.tldh.job.JobStorageException
 import dev.bitsbots.tldh.transcription.DamagedModelException
 import dev.bitsbots.tldh.transcription.ModelDownloadException
+import dev.bitsbots.tldh.transcription.PhoneNotReadyException
+import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.RecognizerExitException
 import dev.bitsbots.tldh.transcription.RecognizerOutputException
 import dev.bitsbots.tldh.transcription.RecognizerTimeoutException
+import dev.bitsbots.tldh.transcription.TestOutcome
 import java.io.IOException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -44,6 +48,7 @@ object RunFailures {
         val causes = causes(error)
         val exit = causes.firstNotNullOfOrNull { it as? RecognizerExitException }
         val damaged = causes.firstNotNullOfOrNull { it as? DamagedModelException }
+        causes.firstNotNullOfOrNull { it as? PhoneNotReadyException }?.let { return notReady(it) }
         val (headline, message) = when {
             damaged != null ->
                 "Erkennung beschädigt" to "Die Dateien von „${damaged.model.qualityLabel}“ haben sich auf dem Handy verändert, deshalb konnte tl;dh nichts erkennen. Lade sie neu, dann geht es mit deiner Sprachnachricht weiter."
@@ -61,6 +66,42 @@ object RunFailures {
                 "Das hat nicht geklappt" to "Beim Verarbeiten ist ein Fehler aufgetreten. Versuche es noch einmal."
         }
         return RunProblem(headline, message, technicalReason(error, causes))
+    }
+
+    /** Nothing went wrong here, so there is no technical reason either. */
+    private fun notReady(reason: PhoneNotReadyException): RunProblem {
+        val mode = "„${reason.model.qualityLabel}“"
+        return when {
+            reason.verdict == RunVerdict.POWER_SAVE_MODE -> RunProblem(
+                "Energiesparmodus ist an",
+                "$mode braucht viel Energie und startet im Energiesparmodus nur, wenn du es ausdrücklich willst. Deine Sprachnachricht wartet so lange."
+            )
+            reason.model.needs.small -> RunProblem(
+                "Gerade ist wenig Arbeitsspeicher frei",
+                "Dein Handy hat im Moment kaum noch Platz für weitere Aufgaben. Schließe ein paar Apps und versuche es dann erneut. Deine Sprachnachricht wartet so lange."
+            )
+            else -> RunProblem(
+                "Gerade ist wenig Arbeitsspeicher frei",
+                "$mode startet jetzt nicht, damit dein Handy und deine anderen Apps flüssig bleiben. Schließe ein paar Apps und versuche es dann erneut. Deine Sprachnachricht wartet so lange."
+            )
+        }
+    }
+
+    /** A new recognition failed its test while a voice note waits for it. */
+    fun testFailed(model: RecognitionModel, outcome: TestOutcome) = RunProblem(
+        "Test nicht bestanden",
+        "${testVerdict(model, outcome)} Nimm am besten eine andere. Deine Sprachnachricht wartet so lange."
+    )
+
+    /** One sentence on a failed test. */
+    fun testVerdict(model: RecognitionModel, outcome: TestOutcome): String {
+        val mode = "„${model.qualityLabel}“"
+        return when (outcome) {
+            TestOutcome.PASSED -> "$mode funktioniert auf diesem Handy."
+            TestOutcome.WRONG -> "$mode hat auf diesem Handy einen einfachen Testsatz nicht verstanden."
+            TestOutcome.CRASHED -> "$mode ist auf diesem Handy bei einem einfachen Testsatz abgebrochen."
+            TestOutcome.TOO_SLOW -> "$mode ist für dieses Handy zu langsam."
+        }
     }
 
     /** What went wrong with a model download, as one line for the setup, the settings and the start screen. */

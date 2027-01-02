@@ -33,7 +33,7 @@ fun ModelOptions(
             val download = models.download?.takeIf { it.spec == spec }
             RadioRow(
                 selected = spec == selected,
-                enabled = models.download == null,
+                enabled = !models.busy,
                 onClick = { onSelect(spec) }
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
