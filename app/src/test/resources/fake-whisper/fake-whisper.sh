@@ -1,5 +1,5 @@
 #!/bin/sh
-# Stands in for whisper-cli and tinyasr-cli in engine tests (Linux, macOS). FakeWhisper.cs does the same on Windows.
+# Stands in for whisper-cli, tinyasr-cli and cohere-cli in engine tests (Linux, macOS). FakeWhisper.cs does the same on Windows.
 dir=$(dirname "$0")
 mode=$(cat "$dir/mode.txt")
 while [ $# -gt 1 ]; do
@@ -12,17 +12,19 @@ wait_for_release() {
   while [ ! -e "$dir/release" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
 }
 if [ -n "$pcm" ]; then
-  # tinyasr-cli: prints the lines the test has prepared; "hold" waits after the first one.
-  echo "tinyasr $pcm" >> "$dir/runs.txt"
+  # tinyasr-cli and cohere-cli: print the lines the test has prepared; "hold" waits after each one.
+  name=tinyasr
+  case "$0" in *cohere*) name=cohere ;; esac
+  echo "$name $pcm" >> "$dir/runs.txt"
   # The app's own test sentence is understood, unless a test says otherwise.
-  lines="$dir/tinyasr-output.txt"
-  case "$pcm" in *self-test*) lines="$dir/tinyasr-self-test.txt" ;; esac
+  lines="$dir/$name-output.txt"
+  case "$pcm" in *self-test*) lines="$dir/$name-self-test.txt" ;; esac
   while IFS= read -r line || [ -n "$line" ]; do
     printf '%s\n' "$line"
     [ "$mode" = "hold" ] && wait_for_release
   done < "$lines"
   [ "$mode" = "killed" ] && exit 137
-  echo "ended" > "$dir/tinyasr-ended"
+  echo "ended" > "$dir/$name-ended"
   exit 0
 fi
 echo "$out" >> "$dir/runs.txt"

@@ -90,13 +90,21 @@ fun ScreenTitleBar(
     }
 }
 
-/** Asks before something is deleted. */
+/** Asks before something is deleted, or done that costs something; [confirmColor] tells them apart. */
 @Composable
-fun ConfirmDialog(title: String, text: String, confirm: String, dismiss: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+fun ConfirmDialog(
+    title: String,
+    text: String,
+    confirm: String,
+    dismiss: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    confirmColor: Color = TldhColors.Danger
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text(confirm, color = TldhColors.Danger, style = TldhType.Label) }
+            TextButton(onClick = onConfirm) { Text(confirm, color = confirmColor, style = TldhType.Label) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(dismiss, color = TldhColors.Text, style = TldhType.Label) }

@@ -12,48 +12,53 @@ import java.io.File
 class TinyAsrTranscriber(override val executable: File) : SpeechRecognizer {
     override val details = "Modell fr-de"
 
-    override suspend fun recognize(request: RecognitionRequest, listener: RecognitionListener): RecognitionResult = withContext(Dispatchers.IO) {
-        require(request.sampleRate == 16_000) { "TinyASR braucht 16 kHz." }
-        val started = System.currentTimeMillis()
+    override suspend fun recognize(request: RecognitionRequest, listener: RecognitionListener): RecognitionResult {
         val (model, voiceActivity) = request.modelFiles
-        val audioMs = request.audioMs.coerceAtLeast(1)
-        val output = TinyAsrOutput()
-        CliProcess.run(
-            name = "tinyasr-cli",
-            command = listOf(
-                executable.absolutePath,
-                "--model", model.absolutePath,
-                "--vad", voiceActivity.absolutePath,
-                "--pcm", request.pcmFile.absolutePath,
-                "--lang", "de",
-                "--threads", request.threads.toString()
-            ),
-            request = request,
-            onStarted = listener.onStarted,
-            onStdout = { line ->
-                if (line == TinyAsrOutput.READY) listener.onReady()
-                output.accept(line)?.let { piece ->
-                    if (piece.text.isNotEmpty()) listener.onText(piece.text)
-                    listener.onProgress((piece.positionMs * 100 / audioMs).toInt().coerceIn(0, 100))
-                }
-            }
-        )
-        val words = output.result()
-        RecognitionResult(
-            transcript = words.joinToString(" ") { it.text },
-            words = words,
-            elapsedMs = System.currentTimeMillis() - started,
-            speech = output.speech()
-        )
+        return TinyAsrOutput.of("tinyasr-cli", executable, listOf("--model", model.absolutePath, "--vad", voiceActivity.absolutePath), request, listener)
     }
 }
 
-/** Collects what tinyasr-cli prints, one JSON object per line; the format is described in its main.rs. */
+/** Collects what tinyasr-cli and cohere-cli print, one JSON object per line; the format is described in their sources. */
 internal class TinyAsrOutput {
     class Piece(val text: String, val positionMs: Long)
 
     companion object {
         const val READY = """{"type":"ready"}"""
+
+        /** Runs one of them on the working copy, which it reads directly. It leaves no files behind. */
+        suspend fun of(
+            name: String,
+            executable: File,
+            modelArguments: List<String>,
+            request: RecognitionRequest,
+            listener: RecognitionListener
+        ): RecognitionResult = withContext(Dispatchers.IO) {
+            require(request.sampleRate == 16_000) { "$name braucht 16 kHz." }
+            val started = System.currentTimeMillis()
+            val audioMs = request.audioMs.coerceAtLeast(1)
+            val output = TinyAsrOutput()
+            CliProcess.run(
+                name = name,
+                command = listOf(executable.absolutePath) + modelArguments +
+                    listOf("--pcm", request.pcmFile.absolutePath, "--lang", "de", "--threads", request.threads.toString()),
+                request = request,
+                onStarted = listener.onStarted,
+                onStdout = { line ->
+                    if (line == READY) listener.onReady()
+                    output.accept(line)?.let { piece ->
+                        if (piece.text.isNotEmpty()) listener.onText(piece.text)
+                        listener.onProgress((piece.positionMs * 100 / audioMs).toInt().coerceIn(0, 100))
+                    }
+                }
+            )
+            val words = output.result()
+            RecognitionResult(
+                transcript = words.joinToString(" ") { it.text },
+                words = words,
+                elapsedMs = System.currentTimeMillis() - started,
+                speech = output.speech()
+            )
+        }
     }
 
     private val words = mutableListOf<TranscriptWord>()

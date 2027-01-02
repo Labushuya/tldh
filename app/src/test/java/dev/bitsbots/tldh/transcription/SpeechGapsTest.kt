@@ -141,6 +141,41 @@ class SpeechGapsTest {
         assertGapsEitherWay(emptyList(), emptyList(), emptyList(), 10L to silence())
     }
 
+    /** Words, [missingMs] of speech without any, words again: what is found as missing and as possibly missing. */
+    private fun degrees(missingMs: Long, speech: Boolean): Pair<List<SpeechGap>, List<SpeechGap>> {
+        val end = 6_000 + missingMs
+        val pcm = TestSounds.file("gaps", end to voice())
+        val words = words(0L..3_000, 3_000 + missingMs..end)
+        val result = RecognitionResult(words.joinToString(" ") { it.text }, words, elapsedMs = 1, speech = listOf(TimeSpan(0, end)).takeIf { speech })
+        val clear = SpeechGaps.find(pcm, 16_000, result)
+        return clear to SpeechGaps.findPossible(pcm, 16_000, result, clear)
+    }
+
+    @Test
+    fun aShortPlaceIsOnlyHintedAtAndALongOneIsNotNamedTwice() = listOf(true, false).forEach { speech ->
+        degrees(500, speech).let { (clear, possible) -> assertEquals("$clear $possible", 0 to 0, clear.size to possible.size) }
+        // Without a voice detection only the loud part of the syllables counts, so it takes a little longer.
+        val short = if (speech) 1_250L else 1_900L
+        degrees(short, speech).let { (clear, possible) ->
+            assertGaps(emptyList(), clear)
+            assertGaps(listOf(3_000L..3_000 + short), possible)
+        }
+        degrees(4_000, speech).let { (clear, possible) ->
+            assertGaps(listOf(3_000L..7_000), clear)
+            assertGaps(emptyList(), possible)
+        }
+    }
+
+    @Test
+    fun silenceWindAndMusicAreNoPossibleGapEither() = listOf(silence(), wind(), music(), clapping()).forEach { sound ->
+        val pcm = TestSounds.file("gaps", 4_000L to voice(), 1_300L to sound, 3_000L to voice())
+        val words = words(0L..4_000, 5_300L..8_300)
+        listOf(null, listOf(TimeSpan(0, 4_000), TimeSpan(5_300, 8_300))).forEach { speech ->
+            val result = RecognitionResult(words.joinToString(" ") { it.text }, words, elapsedMs = 1, speech = speech)
+            assertGaps(emptyList(), SpeechGaps.findPossible(pcm, 16_000, result, emptyList()))
+        }
+    }
+
     @Test
     fun textWithoutWordTimesIsLeftAlone() {
         val pcm = TestSounds.file("gaps", 6_000L to voice())

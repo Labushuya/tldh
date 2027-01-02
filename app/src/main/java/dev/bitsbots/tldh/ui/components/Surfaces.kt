@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -211,6 +212,7 @@ fun MarkedText(
     modifier: Modifier = Modifier,
     color: Color = TldhColors.Text,
     maxLines: Int = Int.MAX_VALUE,
+    inlineContent: Map<String, InlineTextContent> = emptyMap(),
     onMarkTap: ((TextMark) -> Unit)? = null
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -233,6 +235,7 @@ fun MarkedText(
         color = color,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
+        inlineContent = inlineContent,
         onTextLayout = { layout = it },
         modifier = modifier
             .then(tapModifier)

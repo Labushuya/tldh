@@ -61,6 +61,7 @@ fun SetupScreen(
     models: ModelUiState,
     onDownload: (RecognitionModel) -> Unit,
     onUseInstalled: (RecognitionModel) -> Unit,
+    onCancelDownload: () -> Unit,
     onClose: () -> Unit,
     reason: SetupReason? = null,
     triedWith: RecognitionModel? = null
@@ -154,6 +155,7 @@ fun SetupScreen(
                         models = choice,
                         selected = download?.spec ?: models.testing ?: selected,
                         onSelect = { selectedId = it.id },
+                        onCancelDownload = onCancelDownload,
                         statusFor = { spec ->
                             when {
                                 spec in models.failed -> "Geladen · Test nicht bestanden" to false

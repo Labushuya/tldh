@@ -67,6 +67,7 @@ object Recognizers {
     fun locate(context: Context, cpu: CpuFeatures): Map<RecognitionEngine, SpeechRecognizer> = buildMap {
         val tinyAsr = File(context.applicationInfo.nativeLibraryDir, "libtinyasr_cli.so")
         if (tinyAsr.canExecute()) put(RecognitionEngine.TINYASR, TinyAsrTranscriber(tinyAsr))
+        CohereTranscriber.locate(context, cpu)?.let { put(RecognitionEngine.COHERE, it) }
         WhisperRuntimeLocator.locate(context, cpu)?.let { put(RecognitionEngine.WHISPER, WhisperCliTranscriber(it)) }
     }
 }

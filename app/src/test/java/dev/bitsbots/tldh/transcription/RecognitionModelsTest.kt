@@ -24,10 +24,21 @@ class RecognitionModelsTest {
         assertEquals("60 MB", WhisperModelCatalog.base.downloadLabel)
     }
 
+    @Test
+    fun accurateComesFromAPinnedRevisionAndOnlyForLargePhones() {
+        val file = CohereNano.files.single()
+        assertTrue(file.url.matches(Regex("""https://huggingface\.co/handy-computer/cohere-transcribe-2\.0-nano-gguf/resolve/[0-9a-f]{40}/${Regex.escape(file.fileName)}""")))
+        assertEquals(64, file.sha256.length)
+        assertNull("Large files go on where they stopped only if they are not packed", file.packed)
+        assertEquals("335 MB", CohereNano.downloadLabel)
+        assertTrue(CohereNano.needs.fullTier && CohereNano.needs.asksInPowerSaveMode)
+        assertEquals("Each name stands for one recognition", RecognitionModels.all.size, RecognitionModels.all.map { it.qualityLabel }.toSet().size)
+    }
+
     /** Stored in settings and open jobs on people's phones. */
     @Test
     fun idsStayAsTheyAre() {
-        assertEquals(listOf("tinyasr-fr-de", "base-q5_1", "small-q5_1"), RecognitionModels.all.map { it.id })
+        assertEquals(listOf("tinyasr-fr-de", "cohere-transcribe-2-nano", "base-q5_1", "small-q5_1"), RecognitionModels.all.map { it.id })
         assertSame(TinyAsrGerman, RecognitionModels.byId("tinyasr-fr-de"))
         assertNull(RecognitionModels.byId("something-else"))
         assertNull(RecognitionModels.byId(null))

@@ -85,6 +85,8 @@ data class JobRecord(
     val words: List<TranscriptWord> = emptyList(),
     /** Speech without words. Empty also in results from before this was stored: nobody looked for it. */
     val gaps: List<SpeechGap> = emptyList(),
+    /** Where something may be missing. Empty also in results from before this was stored. */
+    val possibleGaps: List<SpeechGap> = emptyList(),
     val performance: List<String> = emptyList(),
     /**
      * Id of the [dev.bitsbots.tldh.transcription.RecognitionModel] of the last run, so a restart continues
@@ -139,9 +141,8 @@ object JobCodec {
                 })
             }
         })
-        put("gaps", JSONArray().also { array ->
-            record.gaps.forEach { gap -> array.put(JSONObject().put("s", gap.startMs).put("e", gap.endMs)) }
-        })
+        put("gaps", encodeGaps(record.gaps))
+        put("possibleGaps", encodeGaps(record.possibleGaps))
         put("performance", JSONArray(record.performance))
         put("modelId", record.modelId ?: JSONObject.NULL)
         put("modelName", record.modelName ?: JSONObject.NULL)
@@ -178,9 +179,8 @@ object JobCodec {
             words = json.getJSONArray("words").let { array ->
                 List(array.length()) { index -> decodeWord(array.getJSONObject(index)) }
             },
-            gaps = if (!json.has("gaps")) emptyList() else json.getJSONArray("gaps").let { array ->
-                List(array.length()) { array.getJSONObject(it).let { gap -> SpeechGap(gap.getLong("s"), gap.getLong("e")) } }
-            },
+            gaps = decodeGaps(json, "gaps"),
+            possibleGaps = decodeGaps(json, "possibleGaps"),
             performance = json.getJSONArray("performance").let { array -> List(array.length()) { array.getString(it) } },
             modelId = json.optStringOrNull("modelId"),
             modelName = json.optStringOrNull("modelName"),
@@ -190,6 +190,14 @@ object JobCodec {
                 obj.keys().asSequence().associate { key -> key.toInt() to obj.getString(key) }
             }
         )
+    }
+
+    private fun encodeGaps(gaps: List<SpeechGap>) = JSONArray().also { array ->
+        gaps.forEach { gap -> array.put(JSONObject().put("s", gap.startMs).put("e", gap.endMs)) }
+    }
+
+    private fun decodeGaps(json: JSONObject, key: String): List<SpeechGap> = if (!json.has(key)) emptyList() else json.getJSONArray(key).let { array ->
+        List(array.length()) { array.getJSONObject(it).let { gap -> SpeechGap(gap.getLong("s"), gap.getLong("e")) } }
     }
 
     private fun decodeMeta(json: JSONObject) = JobMeta(

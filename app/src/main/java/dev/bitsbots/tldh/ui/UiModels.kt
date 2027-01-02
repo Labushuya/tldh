@@ -8,6 +8,7 @@ import dev.bitsbots.tldh.transcription.RecognitionEngine
 import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.TestResult
 import dev.bitsbots.tldh.transcription.TinyAsrGerman
+import dev.bitsbots.tldh.transcription.downloadBytes
 import dev.bitsbots.tldh.transcription.storageBytes
 
 /** Audio shared into tl;dh or picked by the user, not decoded yet. */
@@ -71,6 +72,9 @@ sealed interface TldhUiState {
 
 data class ModelDownload(val spec: RecognitionModel, val progress: Float)
 
+/** Loading [spec] would transfer [bytes] over mobile data or a hotspot. Nothing is loaded until the user says yes. */
+data class MeteredQuestion(val spec: RecognitionModel, val bytes: Long)
+
 data class ModelUiState(
     /** What this build can run on this phone; empty if nothing. */
     val offered: List<RecognitionModel>,
@@ -85,7 +89,8 @@ data class ModelUiState(
     val testing: RecognitionModel? = null,
     val tests: Map<RecognitionModel, TestResult> = emptyMap(),
     /** Can never run on this phone. */
-    val unsuitable: List<RecognitionModel> = emptyList()
+    val unsuitable: List<RecognitionModel> = emptyList(),
+    val meteredQuestion: MeteredQuestion? = null
 ) {
     /** Nothing about the models can be changed right now. */
     val busy: Boolean get() = download != null || testing != null
@@ -97,11 +102,11 @@ data class ModelUiState(
     val storageBytes: Long get() = installed.sumOf { it.storageBytes } + unfinished.values.sum()
 
     /**
-     * What a setup selects first: nothing has to be loaded if something is there, else the recommendation. What
-     * failed its test on this phone only comes last.
+     * What a setup selects first: nothing has to be loaded if something is there, else the recommendation, else the
+     * smallest download. What failed its test on this phone only comes last.
      */
     val suggestion: RecognitionModel?
-        get() = (listOfNotNull(active) + installed + recommended + offered).filter { it in offered }.let { order ->
+        get() = (listOfNotNull(active) + installed + recommended + offered.sortedBy { it.downloadBytes }).filter { it in offered }.let { order ->
             order.firstOrNull { it !in failed } ?: order.firstOrNull()
         }
 

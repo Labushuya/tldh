@@ -85,6 +85,7 @@ fun SettingsScreen(
     models: ModelUiState,
     phone: PhoneInfo,
     onSelectModel: (RecognitionModel) -> Unit,
+    onCancelDownload: () -> Unit,
     onDeleteModels: (List<RecognitionModel>) -> Unit,
     autoThreads: Int,
     threadChoice: Int,
@@ -111,7 +112,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(28.dp)
         ) {
             if (!background.ok) BackgroundSection(background)
-            RecognitionSection(models, onSelectModel, onDeleteRequest = { confirmDelete = true }, autoThreads, threadChoice, onThreadChoice)
+            RecognitionSection(models, onSelectModel, onCancelDownload, onDeleteRequest = { confirmDelete = true }, autoThreads, threadChoice, onThreadChoice)
             PhoneSection(phone, models)
             RepliesSettings(tone, onToneChange, markUncertain, onMarkUncertainChange)
             if (updates != null) UpdatesSection(updates, appVersion)
@@ -145,6 +146,7 @@ fun SettingsScreen(
 private fun RecognitionSection(
     models: ModelUiState,
     onSelectModel: (RecognitionModel) -> Unit,
+    onCancelDownload: () -> Unit,
     onDeleteRequest: () -> Unit,
     autoThreads: Int,
     threadChoice: Int,
@@ -165,6 +167,7 @@ private fun RecognitionSection(
                     models = models,
                     selected = models.download?.spec ?: models.active,
                     onSelect = onSelectModel,
+                    onCancelDownload = onCancelDownload,
                     statusFor = { spec ->
                         when {
                             spec == models.testing -> "Kurzer Test läuft" to false
@@ -207,6 +210,14 @@ private fun RecognitionSection(
         }
         models.error?.let {
             Text(it, style = TldhType.Caption, color = TldhColors.Danger, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        if (models.unsuitable.isNotEmpty()) {
+            Text(
+                UiText.onlyForLargePhones(models.unsuitable.map { it.qualityLabel }),
+                style = TldhType.Caption,
+                color = TldhColors.TextMuted,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
         }
         Text(
             "Modelle werden einmalig geladen und danach offline genutzt.",
@@ -441,6 +452,8 @@ private class License(val text: String, val file: String)
 private val licenses = listOf(
     License("TinyASR · Apache License 2.0 · github.com/dkaraush/tinyasr, für tl;dh um die Wortsicherheit ergänzt", "Apache-2.0.txt"),
     License("TinyASR-Modell Französisch/Deutsch · Apache License 2.0 · huggingface.co/TelegramMessenger/TinyASR", "Apache-2.0.txt"),
+    License("transcribe.cpp und ggml · MIT License · Copyright (c) 2026 The transcribe.cpp authors, 2023-2026 The ggml authors, für tl;dh gekürzt und um die Wortsicherheit ergänzt", "transcribe.cpp.txt"),
+    License("Cohere Transcribe 2 Nano · Apache License 2.0 · Cohere und Cohere Labs, umgewandelt von handy-computer · huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf", "Apache-2.0.txt"),
     License("Silero VAD · MIT License · Copyright (c) 2020-present Silero Team", "silero-vad-MIT.txt"),
     License("Rust-Standardbibliothek · MIT License oder Apache License 2.0 · Copyright (c) The Rust Project Contributors", "rust-standard-library.txt"),
     License("whisper.cpp · MIT License · Copyright (c) 2023-2026 The ggml authors", "whisper.cpp-MIT.txt"),
@@ -491,7 +504,7 @@ private fun AboutSection(repositorySlug: String, appVersion: String, channel: St
             IconRow(
                 icon = null,
                 title = "Lizenzen",
-                subtitle = "TinyASR, Silero VAD, whisper.cpp und weitere",
+                subtitle = "TinyASR, Cohere Transcribe, whisper.cpp und weitere",
                 onClick = { showLicenses = !showLicenses },
                 trailing = {
                     Icon(

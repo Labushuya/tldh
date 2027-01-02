@@ -15,12 +15,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -29,6 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,13 +51,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.bitsbots.tldh.analysis.CriticalFinding
 import dev.bitsbots.tldh.analysis.NoteFormatter
 import dev.bitsbots.tldh.analysis.ReplySuggestions
@@ -105,6 +114,7 @@ private const val COLLAPSED_WORDS = 60
 
 /** Around a single word: what was said before and after it. */
 private const val WORD_CONTEXT_MS = 600L
+private const val POSSIBLE_GAP_SIGN = "…?"
 private const val NO_PLAYBACK = "Anhören geht nicht: Die Audiokopie fehlt oder ist beschädigt."
 
 @Composable
@@ -169,6 +179,9 @@ fun ResultScreen(
 
     /** Exactly the part that has no text. */
     fun playGap(gap: SpeechGap) = play(gapKey(gap), UiText.timeRange(gap), gap.startMs, gap.endMs, contextMs = 0)
+
+    /** So short that it says little without the words around it. */
+    fun playPossibleGap(gap: SpeechGap) = play(gapKey(gap), UiText.timestamp(gap.startMs), gap.startMs, gap.endMs, WORD_CONTEXT_MS)
 
     fun copy(key: String, text: String) {
         context.copyToClipboard(text)
@@ -243,7 +256,8 @@ fun ResultScreen(
                     canPlay = canPlay,
                     playingKey = playing?.key,
                     onWordTap = { index, word -> playWord("word-$index", word) },
-                    onPlayGap = ::playGap
+                    onPlayGap = ::playGap,
+                    onPlayPossibleGap = ::playPossibleGap
                 )
             }
         }
@@ -599,7 +613,8 @@ private fun ReplyButton(text: String, copied: Boolean, onClick: () -> Unit) {
 
 /**
  * The transcript with uncertain words marked twice (tint plus dotted or wavy underline). Tapping
- * a marked word plays the moment around it. Speech without text has a row of its own between the words.
+ * a marked word plays the moment around it. Speech without text has a row of its own between the words; where
+ * something only may be missing, there is a small mark in the line.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -610,7 +625,8 @@ private fun TranscriptSection(
     canPlay: Boolean,
     playingKey: String?,
     onWordTap: (Int, TranscriptWord) -> Unit,
-    onPlayGap: (SpeechGap) -> Unit
+    onPlayGap: (SpeechGap) -> Unit,
+    onPlayPossibleGap: (SpeechGap) -> Unit
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val words = transcription.words
@@ -638,8 +654,17 @@ private fun TranscriptSection(
         val showAll = expanded || !collapsible
         val sizeModifier = if (reduced) Modifier else Modifier.animateContentSize(tween(TldhMotion.MOVE_MS, easing = TldhMotion.Enter))
         // Built once per transcript/state, not on every recomposition of the result screen.
-        val blocks = remember(transcript, words, transcription.gaps, markUncertain, showAll) {
-            renderTranscript(transcript, words, transcription.gaps, markUncertain, showAll)
+        val blocks = remember(transcript, words, transcription.gaps, transcription.possibleGaps, markUncertain, showAll) {
+            renderTranscript(transcript, words, transcription.gaps, transcription.possibleGaps, markUncertain, showAll)
+        }
+        val currentPlaying by rememberUpdatedState(playingKey)
+        val currentOnPlay by rememberUpdatedState(onPlayPossibleGap)
+        val possibleGapMarks = remember(transcription.possibleGaps, canPlay) {
+            transcription.possibleGaps.associate { gap ->
+                gapKey(gap) to InlineTextContent(Placeholder(36.sp, 24.sp, PlaceholderVerticalAlign.TextCenter)) {
+                    PossibleGapMark(gap, canPlay, playing = currentPlaying == gapKey(gap), onPlay = { currentOnPlay(gap) })
+                }
+            }
         }
         Column(
             // animateContentSize clips; the underline of the last line needs a little room below the text.
@@ -654,24 +679,54 @@ private fun TranscriptSection(
                         marks = block.marks,
                         style = TldhType.Transcript,
                         maxLines = if (showAll || words.isNotEmpty()) Int.MAX_VALUE else 4,
+                        inlineContent = possibleGapMarks,
                         onMarkTap = if (canPlay) { mark -> words.getOrNull(mark.tag)?.let { onWordTap(mark.tag, it) } } else null
                     )
                 }
             }
         }
-        val hasUncertain = remember(words) { words.any { it.confidence != ConfidenceLevel.SICHER } }
-        if (markUncertain && hasUncertain) {
+        val showsUncertain = markUncertain && remember(words) { words.any { it.confidence != ConfidenceLevel.SICHER } }
+        val showsPossibleGaps = words.isNotEmpty() && transcription.possibleGaps.isNotEmpty()
+        if (showsUncertain || showsPossibleGaps) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                LegendItem(word = "gepunktet", meaning = "unsicher", style = MarkStyle.Dotted)
-                LegendItem(word = "wellig", meaning = "sehr unsicher", style = MarkStyle.Wavy)
+                if (showsUncertain) {
+                    LegendItem(word = "gepunktet", meaning = "unsicher", style = MarkStyle.Dotted)
+                    LegendItem(word = "wellig", meaning = "sehr unsicher", style = MarkStyle.Wavy)
+                }
+                if (showsPossibleGaps) Text("$POSSIBLE_GAP_SIGN hier könnte etwas fehlen", style = TldhType.Caption, color = TldhColors.TextMuted)
                 Text(if (canPlay) "Antippen spielt die Stelle ab" else NO_PLAYBACK, style = TldhType.Caption, color = TldhColors.TextMuted)
             }
         } else if (words.isNotEmpty() && markUncertain && transcription.gaps.isEmpty()) {
             Text("Alle Wörter wurden sicher erkannt.", style = TldhType.Caption, color = TldhColors.TextMuted)
         }
+        if (transcription.mayOmitWords) {
+            Text("Bei „Schnell“ können einzelne Wörter fehlen.", style = TldhType.Caption, color = TldhColors.TextMuted)
+        }
+    }
+}
+
+/** Small mark in the line where something may be missing. Tapping plays that moment; a screen reader says what it means. */
+@Composable
+private fun PossibleGapMark(gap: SpeechGap, canPlay: Boolean, playing: Boolean, onPlay: () -> Unit) {
+    val click = if (canPlay) {
+        Modifier.clickable(role = Role.Button, onClickLabel = if (playing) "Wiedergabe stoppen" else "Stelle abspielen", onClick = onPlay)
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 2.dp)
+            .clip(TldhShapes.Pill)
+            .border(1.dp, TldhColors.Muted, TldhShapes.Pill)
+            .then(click)
+            .clearAndSetSemantics { contentDescription = "Hier könnte etwas fehlen, bei ${UiText.timestamp(gap.startMs)}" },
+        contentAlignment = Alignment.Center
+    ) {
+        if (playing) EqualizerBars(color = TldhColors.Text, height = 10.dp) else Text(POSSIBLE_GAP_SIGN, style = TldhType.Micro, color = TldhColors.TextMuted)
     }
 }
 
@@ -717,25 +772,35 @@ private fun renderTranscript(
     transcript: String,
     words: List<TranscriptWord>,
     gaps: List<SpeechGap>,
+    possibleGaps: List<SpeechGap>,
     markUncertain: Boolean,
     showAll: Boolean
 ): List<TranscriptBlock> {
     if (words.isEmpty()) return listOf(TranscriptBlock.Words(AnnotatedString(transcript), emptyList()))
     val end = if (showAll) words.size else minOf(words.size, COLLAPSED_WORDS)
+    val possible = possibleGaps.groupBy { it.wordsBefore(words) }
     val blocks = mutableListOf<TranscriptBlock>()
     var next = 0
 
     fun addWordsUpTo(index: Int) {
-        if (index <= next) return
+        val atTheEnd = possible[index].orEmpty().takeIf { index == words.size }.orEmpty()
+        if (index <= next && atTheEnd.isEmpty()) return
         val marks = ArrayList<TextMark>()
         val text = buildAnnotatedString {
+            fun appendPossible(gaps: List<SpeechGap>) = gaps.forEach { gap ->
+                if (length > 0) append(' ')
+                // Read aloud in the flow of the text; on screen, PossibleGapMark takes its place.
+                appendInlineContent(gapKey(gap), "[hier könnte etwas fehlen]")
+            }
             for (i in next until index) {
-                if (i > next) append(' ')
+                appendPossible(possible[i].orEmpty())
+                if (length > 0) append(' ')
                 val style = if (markUncertain) markStyle(words[i].confidence) else null
                 val start = length
                 append(words[i].text)
                 if (style != null) marks += TextMark(start, length, style, tag = i)
             }
+            appendPossible(atTheEnd)
             if (index == end && end < words.size) append(" …")
         }
         blocks += TranscriptBlock.Words(text, marks)

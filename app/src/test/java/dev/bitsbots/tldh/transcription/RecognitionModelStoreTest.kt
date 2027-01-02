@@ -51,6 +51,9 @@ class RecognitionModelStoreTest {
     private val served = mutableMapOf<String, ByteArray?>()
     private val requests = mutableListOf<String>()
 
+    /** False: the server ignores the wish to go on in the middle of a file, as some proxies do. */
+    private var ranges = true
+
     /** Sends only the first half of a file until this is open. */
     @Volatile
     private var rest = CountDownLatch(0)
@@ -58,12 +61,17 @@ class RecognitionModelStoreTest {
         executor = Executors.newCachedThreadPool()
         createContext("/") { exchange ->
             val path = exchange.requestURI.path
-            synchronized(requests) { requests += path }
-            val body = served[path]
+            val from = exchange.requestHeaders.getFirst("Range")?.removeSurrounding("bytes=", "-")?.toInt()
+            synchronized(requests) { requests += path + from?.let { " from $it" }.orEmpty() }
+            val whole = served[path]
+            val body = if (from != null && ranges) whole?.drop(from)?.toByteArray() else whole
             if (body == null) {
                 exchange.sendResponseHeaders(503, -1)
+            } else if (body.isEmpty()) {
+                exchange.sendResponseHeaders(416, -1)
             } else {
-                exchange.sendResponseHeaders(200, body.size.toLong())
+                if (body !== whole) exchange.responseHeaders.add("Content-Range", "bytes $from-${whole!!.size - 1}/${whole.size}")
+                exchange.sendResponseHeaders(if (body === whole) 200 else 206, body.size.toLong())
                 runCatching {
                     exchange.responseBody.write(body, 0, body.size / 2)
                     exchange.responseBody.flush()
@@ -175,6 +183,125 @@ class RecognitionModelStoreTest {
         assertTrue(store.isInstalled(model))
         assertEquals(listOf("/pauses"), requests)
         assertTrue("Starts with what is already there", progress.first() > 0.8f)
+    }
+
+    // --- Going on in the middle of a large file ---
+
+    private val begun get() = File(dir, "plain.part")
+
+    private fun plainModel() {
+        model = TestModel(listOf(modelFile("plain", speech, packed = false)))
+    }
+
+    /** The connection ends after [bytes]. */
+    private fun interruptAfter(bytes: Int) {
+        served["/plain"] = speech.copyOf(bytes)
+        val error = download()
+        assertTrue("$error", error is IOException && error !is ModelDownloadException)
+        served["/plain"] = speech
+        requests.clear()
+    }
+
+    @Test
+    fun aLargeFileGoesOnWhereItStopped() {
+        plainModel()
+        interruptAfter(500_000)
+        assertFalse(store.isInstalled(model))
+        assertEquals(500_000L, begun.length())
+        assertEquals(200_000L, store.missingBytes(model))
+        assertEquals(mapOf<RecognitionModel, Long>(model to 500_000L), store.unfinished(listOf(model)))
+
+        val progress = mutableListOf<Float>()
+        assertNull(download { progress += it })
+        assertEquals(listOf("/plain from 500000"), requests)
+        assertEquals(progress.sorted(), progress)
+        assertTrue(store.filesOf(model).single().readBytes().contentEquals(speech))
+        assertEquals(setOf("plain"), filesOnDisk())
+        assertEquals(0L, store.missingBytes(model))
+    }
+
+    @Test
+    fun cancellingALargeFileWorksAtOnceAndKeepsWhatIsThere() {
+        plainModel()
+        rest = CountDownLatch(1)
+        runBlocking {
+            val half = CompletableDeferred<Unit>()
+            val running = CoroutineScope(Dispatchers.Default).launch { store.download(model) { if (it > 0.49f) half.complete(Unit) } }
+            withTimeout(20_000) { half.await() }
+            running.cancel()
+            assertNotNull("Still not cancelled after 2 s", withTimeoutOrNull(2_000) { running.join() })
+        }
+        assertEquals(350_000L, begun.length())
+        rest = CountDownLatch(0)
+        requests.clear()
+        assertNull(download())
+        assertEquals(listOf("/plain from 350000"), requests)
+        assertTrue(store.filesOf(model).single().readBytes().contentEquals(speech))
+    }
+
+    @Test
+    fun aServerThatSendsEverythingAgainIsUnderstood() {
+        plainModel()
+        interruptAfter(600_000)
+        ranges = false
+        assertNull(download())
+        assertTrue(store.filesOf(model).single().readBytes().contentEquals(speech))
+    }
+
+    @Test
+    fun aBegunFileWithTheWrongContentIsDeletedAndLoadedFromTheStart() {
+        plainModel()
+        interruptAfter(500_000)
+        RandomAccessFile(begun, "rw").use { it.write(speech[0].toInt() xor 1) }
+        val error = download()
+        assertTrue("$error", error is ModelDownloadException && error.message!!.contains("beschädigt"))
+        assertEquals(emptySet<String>(), filesOnDisk())
+        requests.clear()
+        assertNull(download())
+        assertEquals(listOf("/plain"), requests)
+    }
+
+    @Test
+    fun aFileThatIsThereButWasNotRenamedNeedsNoNetwork() {
+        plainModel()
+        dir.mkdirs()
+        begun.writeBytes(speech)
+        assertNull(download())
+        assertTrue(requests.isEmpty())
+        assertTrue(store.isInstalled(model))
+    }
+
+    @Test
+    fun aBegunFileThatDoesNotFitTheServerIsGivenUp() {
+        plainModel()
+        interruptAfter(500_000)
+        served["/plain"] = speech.copyOf(500_000)
+        val error = download()
+        assertTrue("$error", error is ModelDownloadException && error.message!!.contains("beschädigt"))
+        assertEquals(emptySet<String>(), filesOnDisk())
+        // Longer than it can be: not from this file at all.
+        begun.writeBytes(ByteArray(speech.size + 1))
+        served["/plain"] = speech
+        requests.clear()
+        assertNull(download())
+        assertEquals(listOf("/plain"), requests)
+    }
+
+    @Test
+    fun whatIsThereNeedsNoSpaceAgain() {
+        plainModel()
+        interruptAfter(650_000)
+        assertNull(download(RecognitionModelStore(app, freeBytes = { 60_000 })))
+    }
+
+    @Test
+    fun theBegunFileOfAnotherModelInTheFolderIsLeftAlone() {
+        plainModel()
+        val (other, rest) = File(dir, "other.bin.part") to File(dir, "plain.old.part")
+        dir.mkdirs()
+        listOf(other, rest).forEach { it.writeBytes(ByteArray(10)) }
+        assertNull(download())
+        assertEquals(setOf("plain", "other.bin.part"), filesOnDisk())
     }
 
     @Test

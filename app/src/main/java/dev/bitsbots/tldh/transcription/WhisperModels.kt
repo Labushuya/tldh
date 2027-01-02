@@ -28,9 +28,12 @@ data class WhisperModelSpec(
     }
 }
 
-data class CpuFeatures(val dotProd: Boolean, val fp16: Boolean) {
-    /** Matches the libwhisper_cli_dotprod.so build (armv8.2-a+dotprod+fp16). */
+data class CpuFeatures(val dotProd: Boolean, val fp16: Boolean, val i8mm: Boolean = false) {
+    /** Matches the lib*_cli_dotprod.so builds (armv8.2-a+dotprod+fp16). */
     val supportsDotProdBuild: Boolean get() = dotProd && fp16
+
+    /** Matches libcohere_cli_i8mm.so (the same and i8mm). */
+    val supportsI8mmBuild: Boolean get() = supportsDotProdBuild && i8mm
 
     companion object {
         /** Parses /proc/cpuinfo; a feature only counts if every core lists it. */
@@ -41,7 +44,7 @@ data class CpuFeatures(val dotProd: Boolean, val fp16: Boolean) {
                 .toList()
             if (featureSets.isEmpty()) return CpuFeatures(dotProd = false, fp16 = false)
             val common = featureSets.reduce { acc, set -> acc intersect set }
-            return CpuFeatures(dotProd = "asimddp" in common, fp16 = "asimdhp" in common)
+            return CpuFeatures(dotProd = "asimddp" in common, fp16 = "asimdhp" in common, i8mm = "i8mm" in common)
         }
     }
 }
@@ -103,7 +106,8 @@ object WhisperModelCatalog {
     val small = WhisperModelSpec(
         id = "small-q5_1",
         displayName = "Whisper small",
-        qualityLabel = "Genau",
+        // Was "Genau" until Cohere Transcribe took over that name.
+        qualityLabel = "Gründlich",
         fileName = "ggml-small-q5_1.bin",
         sha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
         sizeBytes = 190_085_487L,

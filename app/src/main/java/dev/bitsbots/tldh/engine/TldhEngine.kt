@@ -40,6 +40,7 @@ import dev.bitsbots.tldh.transcription.RecognizerOutputException
 import dev.bitsbots.tldh.transcription.Recognizers
 import dev.bitsbots.tldh.transcription.RunDiagnostics
 import dev.bitsbots.tldh.transcription.SelfTest
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.SpeechGaps
 import dev.bitsbots.tldh.transcription.SpeechRecognizer
 import dev.bitsbots.tldh.transcription.TestOutcome
@@ -50,6 +51,7 @@ import dev.bitsbots.tldh.transcription.TranscriptionStatus
 import dev.bitsbots.tldh.transcription.WhisperDecoding
 import dev.bitsbots.tldh.transcription.downloadLabel
 import dev.bitsbots.tldh.ui.AudioOrigin
+import dev.bitsbots.tldh.ui.MeteredQuestion
 import dev.bitsbots.tldh.ui.ModelDownload
 import dev.bitsbots.tldh.ui.ModelUiState
 import dev.bitsbots.tldh.ui.PendingAudio
@@ -342,10 +344,13 @@ class TldhEngine private constructor(private val context: Context) {
         }
         updateProcessing(token) { it.copy(stage = ProcessingStage.Summarize, progress = 100) }
         val summarizeStarted = SystemClock.elapsedRealtime()
-        val gaps = withContext(Dispatchers.IO) {
-            runCatching { SpeechGaps.find(pcm, start.sampleRate, run) }
+        val (gaps, possibleGaps) = withContext(Dispatchers.IO) {
+            runCatching {
+                val clear = SpeechGaps.find(pcm, start.sampleRate, run)
+                clear to SpeechGaps.findPossible(pcm, start.sampleRate, run, clear)
+            }
                 .onFailure { Log.w(TAG, "Missing speech not checked", it) }
-                .getOrDefault(emptyList())
+                .getOrDefault(emptyList<SpeechGap>() to emptyList())
         }
 
         val modelName = "${model.displayName} (${model.qualityLabel}) · ${recognizer.details} · ${threads.count} Threads (${threads.reason})"
@@ -356,6 +361,7 @@ class TldhEngine private constructor(private val context: Context) {
             transcript = run.transcript.takeIf { it.isNotBlank() },
             words = run.words,
             gaps = gaps,
+            possibleGaps = possibleGaps,
             performance = performance,
             modelName = modelName,
             elapsedMs = run.elapsedMs,
@@ -538,6 +544,8 @@ class TldhEngine private constructor(private val context: Context) {
     /** What the result screen needs. A restored result is built exactly like a fresh one. */
     private fun resultOf(record: JobRecord, pcm: File?): TldhUiState.Result {
         val blank = record.transcript.isNullOrBlank()
+        // Jobs from before the model was stored were all done by Whisper.
+        val recognition = RecognitionModels.byId(record.modelId)?.engine ?: RecognitionEngine.WHISPER
         val outcome = TranscriptionOutcome(
             status = if (blank) TranscriptionStatus.FAILED else TranscriptionStatus.COMPLETED,
             transcript = record.transcript?.takeIf { it.isNotBlank() },
@@ -546,8 +554,7 @@ class TldhEngine private constructor(private val context: Context) {
                 record.gaps.isNotEmpty() -> "In dieser Aufnahme wird gesprochen, aber es wurde kein Wort verstanden."
                 else -> "In dieser Aufnahme wurde keine Sprache erkannt."
             },
-            // Jobs from before the model was stored were all done by Whisper.
-            engine = (RecognitionModels.byId(record.modelId)?.engine ?: RecognitionEngine.WHISPER).label,
+            engine = recognition.label,
             elapsedMs = record.elapsedMs,
             modelName = record.modelName,
             words = record.words,
@@ -555,7 +562,9 @@ class TldhEngine private constructor(private val context: Context) {
             sampleRate = record.sampleRate,
             performance = record.performance,
             gaps = record.gaps,
-            muchMissing = SpeechGaps.isMuch(record.gaps, audioMs = (record.pcmBytes ?: 0L) / 2 * 1000 / record.sampleRate)
+            possibleGaps = record.possibleGaps,
+            muchMissing = SpeechGaps.isMuch(record.gaps, audioMs = (record.pcmBytes ?: 0L) / 2 * 1000 / record.sampleRate),
+            mayOmitWords = recognition.mayOmitWords
         )
         val source = when (record.origin) {
             AudioOrigin.FILE.name -> "Audiodatei öffnen (ACTION_OPEN_DOCUMENT)"
@@ -889,11 +898,20 @@ class TldhEngine private constructor(private val context: Context) {
         _models.update { it.copy(installed = installed, active = active, unfinished = unfinished) }
     }
 
-    /** Loads [spec], tests it on this phone and then uses it, also for the voice note that waits for it. */
-    fun downloadModel(spec: RecognitionModel) {
+    /**
+     * Loads [spec], tests it on this phone and then uses it, also for the voice note that waits for it. If that would
+     * take a lot of mobile data, it asks first ([ModelUiState.meteredQuestion]). Asking once is enough: when the phone
+     * changes the network, the connection ends and so does the download.
+     */
+    fun downloadModel(spec: RecognitionModel, meteredAllowed: Boolean = false) {
         if (_models.value.busy) return
+        val bytes = modelStore.missingBytes(spec)
+        if (!meteredAllowed && bytes >= DeviceLimits.ASK_ON_METERED_FROM_BYTES && phone.onMeteredNetwork) {
+            _models.update { it.copy(meteredQuestion = MeteredQuestion(spec, bytes), error = null) }
+            return
+        }
         val before = _models.value.active
-        _models.update { it.copy(download = ModelDownload(spec, 0f), error = null) }
+        _models.update { it.copy(download = ModelDownload(spec, 0f), error = null, meteredQuestion = null) }
         startWorkService()
         downloadJob = scope.launch {
             try {
@@ -921,14 +939,23 @@ class TldhEngine private constructor(private val context: Context) {
         }
     }
 
-    /** Why something does not run on this phone, or not at the moment. One sentence each, empty if all is well. */
+    /** "Abbrechen" below the progress. What a large model has loaded so far stays for the next try. */
+    fun cancelDownload() {
+        if (_models.value.download != null) downloadJob?.cancel()
+    }
+
+    /** Mobile data stays untouched. */
+    fun declineMetered() {
+        _models.update { it.copy(meteredQuestion = null) }
+    }
+
+    /** Why something does not run on this phone at the moment. One sentence each, empty if all is well. */
     fun phoneNotes(): List<String> {
         val state = phone.state()
         val models = _models.value
         val verdicts = models.installed.associateWith { RunCheck.decide(it.needs, state) }
         fun names(list: List<RecognitionModel>) = list.joinToString(" und ") { "„${it.qualityLabel}“" }
         return listOfNotNull(
-            models.unsuitable.takeIf { it.isNotEmpty() }?.let { "${names(it)} gibt es nur für Handys mit mindestens 6 GB Arbeitsspeicher." },
             when {
                 state.thermalStatus >= DeviceLimits.HOT -> "Dein Handy ist gerade zu warm. Neue Sprachnachrichten warten, bis es abgekühlt ist."
                 state.thermalStatus >= DeviceLimits.WARM -> "Dein Handy ist gerade warm. tl;dh arbeitet deshalb etwas langsamer."

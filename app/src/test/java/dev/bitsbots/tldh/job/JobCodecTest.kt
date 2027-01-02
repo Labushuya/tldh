@@ -32,6 +32,7 @@ class JobCodecTest {
             TranscriptWord("nicht", null, null, 0.99f)
         ),
         gaps = listOf(SpeechGap(4_000L, 9_500L), SpeechGap(30_000L, 42_000L)),
+        possibleGaps = listOf(SpeechGap(12_000L, 13_100L)),
         performance = listOf("Display an: 12 s"),
         modelId = "tinyasr-fr-de",
         modelName = "Base (schnell)",
@@ -62,6 +63,8 @@ class JobCodecTest {
     fun stateFromBeforeGapsWereStoredStaysReadable() {
         val old = org.json.JSONObject(JobCodec.encode(sample())).apply { remove("gaps") }.toString()
         assertEquals(sample().copy(gaps = emptyList()), JobCodec.decode(old))
+        val older = org.json.JSONObject(JobCodec.encode(sample())).apply { remove("possibleGaps") }.toString()
+        assertEquals(sample().copy(possibleGaps = emptyList()), JobCodec.decode(older))
     }
 
     @Test

@@ -24,8 +24,12 @@ data class TranscriptionOutcome(
     val performance: List<String> = emptyList(),
     /** Where somebody speaks but no words were recognized, in order. */
     val gaps: List<SpeechGap> = emptyList(),
+    /** Where something may be missing, in order; see [SpeechGaps.findPossible]. Only hinted at in the transcript. */
+    val possibleGaps: List<SpeechGap> = emptyList(),
     /** So much is missing that the result says so first, see [SpeechGaps.isMuch]. */
-    val muchMissing: Boolean = false
+    val muchMissing: Boolean = false,
+    /** The recognition tends to leave out single words without a trace; the result says so below the text. */
+    val mayOmitWords: Boolean = false
 ) {
     val hasTranscript: Boolean = status == TranscriptionStatus.COMPLETED && !transcript.isNullOrBlank()
     val uncertainWords: List<TranscriptWord> get() = words.filter { it.confidence != ConfidenceLevel.SICHER }

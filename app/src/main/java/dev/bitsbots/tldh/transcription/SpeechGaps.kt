@@ -26,16 +26,20 @@ fun SpeechGap.wordsBefore(words: List<TranscriptWord>): Int =
  *
  * Between two words (and before the first, after the last) it adds up what sounds like speech. Parts
  * further apart than [JOIN_MS] are looked at one by one. A part is a gap if it holds at least
- * [MIN_SPEECH_MS]
+ * [MIN_SPEECH_MS] ([find]'s minSpeechMs)
  * - of speech according to the recognizer's voice detection, or
  * - of sound about as loud as the recognized words that is voiced and changes as quickly as speech. Wind
  *   and noise are not voiced, music holds its level. Where there is a voice detection, it must have heard
  *   at least some speech there, too.
  *
- * The limit of 1.5 s lets pauses, breathing and dragged word ends pass. docs/architecture.md has numbers.
+ * The limit of 1.5 s lets pauses, breathing and dragged word ends pass. [findPossible] also takes shorter parts,
+ * which are more often nothing. docs/architecture.md has numbers.
  */
 object SpeechGaps {
     const val MIN_SPEECH_MS = 1_500L
+
+    /** From here on something *may* be missing, see [findPossible]. */
+    const val MIN_POSSIBLE_MS = 900L
     private const val JOIN_MS = 2_000L
 
     /** Kept on both sides of a gap, so the first and last sound are heard when it is played. */
@@ -72,8 +76,15 @@ object SpeechGaps {
         return missing >= MUCH_MS || (missing > 0 && missing >= audioMs * MUCH_SHARE)
     }
 
+    /**
+     * Places so short that they are only hinted at: the same rule with [MIN_POSSIBLE_MS], without what overlaps one of
+     * the [clear] gaps. Blocking: call from Dispatchers.IO.
+     */
+    fun findPossible(pcmFile: File, sampleRate: Int, result: RecognitionResult, clear: List<SpeechGap>): List<SpeechGap> =
+        find(pcmFile, sampleRate, result, MIN_POSSIBLE_MS).filterNot { place -> clear.any { it.startMs < place.endMs && place.startMs < it.endMs } }
+
     /** What [result] leaves out of the recording in [pcmFile]. Blocking: call from Dispatchers.IO. */
-    fun find(pcmFile: File, sampleRate: Int, result: RecognitionResult): List<SpeechGap> {
+    fun find(pcmFile: File, sampleRate: Int, result: RecognitionResult, minSpeechMs: Long = MIN_SPEECH_MS): List<SpeechGap> {
         require(sampleRate == SAMPLE_RATE) { "16 kHz expected." }
         val spoken = result.words.mapNotNull { word -> spanOf(word) }.sortedBy { it.startMs }
         // Text without times: nobody can tell where something is missing.
@@ -88,10 +99,10 @@ object SpeechGaps {
         RandomAccessFile(pcmFile, "r").use { pcm ->
             var from = 0L
             (spoken + TimeSpan(audioMs, audioMs)).forEach { word ->
-                if (word.startMs - from >= MIN_SPEECH_MS) {
+                if (word.startMs - from >= minSpeechMs) {
                     val frames = frameFrom(from) until (word.startMs / FRAME_MS).toInt().coerceAtMost(levels.size)
                     parts(frames) { levels[it] >= limit || heard?.get(it) == true }
-                        .filter { isSpeech(pcm, it, levels, limit, heard) }
+                        .filter { isSpeech(pcm, it, levels, limit, heard, minSpeechMs) }
                         .mapTo(gaps) { part ->
                             SpeechGap(
                                 maxOf(from, part.first * FRAME_MS - MARGIN_MS),
@@ -127,11 +138,11 @@ object SpeechGaps {
         return parts
     }
 
-    private fun isSpeech(pcm: RandomAccessFile, part: IntRange, levels: FloatArray, limit: Float, heard: BooleanArray?): Boolean {
+    private fun isSpeech(pcm: RandomAccessFile, part: IntRange, levels: FloatArray, limit: Float, heard: BooleanArray?, minSpeechMs: Long): Boolean {
         val heardMs = heard?.let { flags -> part.count { flags[it] } * FRAME_MS }
-        if (heardMs != null && heardMs >= MIN_SPEECH_MS) return true
+        if (heardMs != null && heardMs >= minSpeechMs) return true
         val loud = part.filter { levels[it] >= limit }
-        if (loud.size * FRAME_MS < MIN_SPEECH_MS || (heardMs != null && heardMs < MIN_CONFIRMED_MS)) return false
+        if (loud.size * FRAME_MS < minSpeechMs || (heardMs != null && heardMs < MIN_CONFIRMED_MS)) return false
         val steps = (part.first until part.last).count { abs(levels[it + 1] - levels[it]) > STEP }
         return steps >= MIN_STEPS * (part.last - part.first) && loud.count { Voicing.isVoiced(pcm, it * FRAME) } >= MIN_VOICED * loud.size
     }
