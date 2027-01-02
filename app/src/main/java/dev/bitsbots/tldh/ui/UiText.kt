@@ -1,5 +1,6 @@
 package dev.bitsbots.tldh.ui
 
+import dev.bitsbots.tldh.job.CheckStop
 import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import dev.bitsbots.tldh.transcription.wordsBefore
@@ -72,10 +73,54 @@ object UiText {
     }
 
     /** "in 21 s transkribiert" / "in 1:05 min transkribiert". */
-    fun transcribedIn(ms: Long?): String? {
+    fun transcribedIn(ms: Long?): String? = tookTime(ms)?.let { "in $it transkribiert" }
+
+    /** The same for the second pass. */
+    fun checkedIn(ms: Long?): String? = tookTime(ms)?.let { "in $it genau geprüft" }
+
+    private fun tookTime(ms: Long?): String? {
         if (ms == null || ms <= 0L) return null
         val seconds = ((ms + 500L) / 1000L).coerceAtLeast(1L)
-        return if (seconds < 60) "in $seconds s transkribiert" else "in %d:%02d min transkribiert".format(Locale.GERMANY, seconds / 60, seconds % 60)
+        return if (seconds < 60) "$seconds s" else "%d:%02d min".format(Locale.GERMANY, seconds / 60, seconds % 60)
+    }
+
+    /** "„15 Uhr“", or what the accurate text may be missing. */
+    fun understood(words: List<TranscriptWord>): String = if (words.isEmpty()) "Hier könnte etwas fehlen" else "„${quoted(words)}“"
+
+    /** What "Schnell" made of a place where "Genau" understood something else. */
+    fun otherUnderstood(words: List<TranscriptWord>): String =
+        if (words.isEmpty()) "„Schnell“ hat hier nichts verstanden." else "„Schnell“ hat „${quoted(words)}“ verstanden."
+
+    private fun quoted(words: List<TranscriptWord>, maxChars: Int = 80): String {
+        val text = words.joinToString(" ") { it.text }.trim().trimEnd(',', '.', '!', '?', ';', ':', '…').trim('„', '“', '"')
+        return if (text.length <= maxChars) text else text.take(maxChars).trimEnd() + " …"
+    }
+
+    /** "Wird genauer geprüft · 45 %" */
+    fun checking(progress: Int): String = "Wird genauer geprüft · $progress %"
+
+    fun differences(count: Int): String = when (count) {
+        0 -> "Keine Unterschiede"
+        1 -> "1 Unterschied"
+        else -> "$count Unterschiede"
+    }
+
+    /** For somebody who still has the quick text on the screen: whether it is worth switching. */
+    fun differencesFound(count: Int, critical: Int): String = when {
+        critical == 0 -> differences(count)
+        count == 1 -> "1 wichtiger Unterschied"
+        else -> "${differences(count)}, davon $critical wichtig"
+    }
+
+    /** Why "Genau" did not check a text, or not to the end. */
+    fun checkStopped(reason: CheckStop): String = when (reason) {
+        CheckStop.MEMORY -> "Nicht genauer geprüft: Es war zu wenig Arbeitsspeicher frei."
+        CheckStop.POWER_SAVE -> "Nicht genauer geprüft: Der Energiesparmodus war an."
+        CheckStop.HEAT -> "Nicht genauer geprüft: Dein Handy war zu warm."
+        CheckStop.INTERRUPTED -> "Die genaue Prüfung wurde zweimal unterbrochen."
+        CheckStop.CANCELLED -> "Genaue Prüfung abgebrochen."
+        CheckStop.DAMAGED -> "„Genau“ war beschädigt und ist gelöscht. Lade es in den Einstellungen neu."
+        CheckStop.FAILED -> "Die genaue Prüfung hat nicht geklappt."
     }
 
     /** Why the settings do not offer some recognitions. */
@@ -109,17 +154,18 @@ object UiText {
     fun steadyRemaining(shown: Int?, estimate: Int?): Int? =
         if (shown != null && estimate != null && estimate - shown in 1..MAX_IGNORED_RISE_SECONDS) shown else estimate
 
-    fun remainingText(seconds: Int?): String = when {
+    /** @param checkFollows the text can be read then, but it is not the end of the work. */
+    fun remainingText(seconds: Int?, checkFollows: Boolean = false): String = when {
         seconds == null -> "Läuft komplett auf deinem Handy."
-        seconds <= 5 -> "Gleich fertig."
+        seconds <= 5 -> if (checkFollows) "Gleich kannst du lesen." else "Gleich fertig."
         seconds < 60 -> "Noch etwa ${roundTo5(seconds)} Sekunden."
         seconds < 90 -> "Noch etwa eine Minute."
         else -> "Noch etwa ${(seconds + 30) / 60} Minuten."
     }
 
     /** Percentage first, then the remaining time, short enough for one line in a narrow notification. */
-    fun progressTitle(progress: Int, seconds: Int?): String = when {
-        progress >= 100 || (seconds != null && seconds <= 5) -> "$progress % · gleich fertig"
+    fun progressTitle(progress: Int, seconds: Int?, checkFollows: Boolean = false): String = when {
+        progress >= 100 || (seconds != null && seconds <= 5) -> "$progress % · gleich ${if (checkFollows) "lesbar" else "fertig"}"
         seconds == null -> "$progress % transkribiert"
         seconds < 60 -> "$progress % · noch etwa ${roundTo5(seconds)} s"
         else -> "$progress % · noch etwa ${(seconds + 30) / 60} min"

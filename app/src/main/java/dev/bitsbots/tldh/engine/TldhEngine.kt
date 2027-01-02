@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import dev.bitsbots.tldh.BuildConfig
+import dev.bitsbots.tldh.analysis.TextComparison
 import dev.bitsbots.tldh.audio.AudioIngestException
 import dev.bitsbots.tldh.audio.AudioIngestor
 import dev.bitsbots.tldh.audio.WaveformSampler
@@ -14,6 +15,10 @@ import dev.bitsbots.tldh.device.Phone
 import dev.bitsbots.tldh.device.PhoneState
 import dev.bitsbots.tldh.device.RunCheck
 import dev.bitsbots.tldh.device.RunVerdict
+import dev.bitsbots.tldh.job.CheckRecord
+import dev.bitsbots.tldh.job.CheckResult
+import dev.bitsbots.tldh.job.CheckStatus
+import dev.bitsbots.tldh.job.CheckStop
 import dev.bitsbots.tldh.job.DiscardReason
 import dev.bitsbots.tldh.job.JobMeta
 import dev.bitsbots.tldh.job.JobRecord
@@ -24,6 +29,7 @@ import dev.bitsbots.tldh.job.Recovery
 import dev.bitsbots.tldh.job.RecoveryAction
 import dev.bitsbots.tldh.summarization.RuleBasedSummaryEngine
 import dev.bitsbots.tldh.transcription.CliProcess
+import dev.bitsbots.tldh.transcription.CohereNano
 import dev.bitsbots.tldh.transcription.DamagedModelException
 import dev.bitsbots.tldh.transcription.DeviceProfiler
 import dev.bitsbots.tldh.transcription.PcmAudioPreparer
@@ -50,14 +56,17 @@ import dev.bitsbots.tldh.transcription.TinyAsrGerman
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.TranscriptionStatus
 import dev.bitsbots.tldh.transcription.WhisperDecoding
+import dev.bitsbots.tldh.transcription.isMemoryShort
 import dev.bitsbots.tldh.transcription.downloadLabel
 import dev.bitsbots.tldh.ui.AudioOrigin
+import dev.bitsbots.tldh.ui.CheckedText
 import dev.bitsbots.tldh.ui.MeteredQuestion
 import dev.bitsbots.tldh.ui.ModelDownload
 import dev.bitsbots.tldh.ui.ModelUiState
 import dev.bitsbots.tldh.ui.PendingAudio
 import dev.bitsbots.tldh.ui.ProcessingInfo
 import dev.bitsbots.tldh.ui.ProcessingStage
+import dev.bitsbots.tldh.ui.SecondPass
 import dev.bitsbots.tldh.ui.TldhUiState
 import dev.bitsbots.tldh.ui.UiText
 import dev.bitsbots.tldh.ui.UpdateController
@@ -81,6 +90,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -144,6 +154,11 @@ class TldhEngine private constructor(private val context: Context) {
     private val _flow = MutableStateFlow<TldhUiState>(TldhUiState.Idle)
     val flow: StateFlow<TldhUiState> = _flow.asStateFlow()
 
+    private val _secondPass = MutableStateFlow<SecondPass?>(null)
+
+    /** Goes with [TldhUiState.Result]; null if "Genau" has nothing to do with this voice note. */
+    val secondPass: StateFlow<SecondPass?> = _secondPass.asStateFlow()
+
     private val _models = MutableStateFlow(
         ModelUiState(
             offered = offeredModels,
@@ -155,7 +170,8 @@ class TldhEngine private constructor(private val context: Context) {
             unfinished = modelStore.unfinished(offeredModels),
             tests = testResults.read(offeredModels),
             unsuitable = suitable.second,
-            startsAnyway = offeredModels.filter { prefs.getBoolean(startsAnywayKey(it), false) }.toSet()
+            startsAnyway = offeredModels.filter { prefs.getBoolean(startsAnywayKey(it), false) }.toSet(),
+            autoCheck = prefs.getBoolean(KEY_AUTO_CHECK, true)
         )
     )
     val models: StateFlow<ModelUiState> = _models.asStateFlow()
@@ -183,6 +199,15 @@ class TldhEngine private constructor(private val context: Context) {
     /** Everything that works on the open voice note: preparing, transcribing, reopening its result. */
     private var processingJob: Job? = null
 
+    /** The second pass with "Genau" over the finished result. Separate, because the result stays usable meanwhile. */
+    private var checkJob: Job? = null
+
+    /** Both texts of the open voice note, once it is checked. */
+    private var versions: Versions? = null
+
+    /** The result of the open voice note has been on the screen for a moment. */
+    private val resultShown = MutableStateFlow(false)
+
     /** Loading a model and testing it. */
     private var downloadJob: Job? = null
 
@@ -202,6 +227,9 @@ class TldhEngine private constructor(private val context: Context) {
     /** What the user wants to do without for the open voice note, see [tryAnyway]. */
     private var insistedOn: Set<RunVerdict> = emptySet()
 
+    /** The same for the second pass, see [checkNow]. */
+    private var checkInsistedOn: Set<RunVerdict> = emptySet()
+
     /** What came in while the job of an earlier run was still being read; that job is then not opened. */
     private var newNoteWaiting = false
     private var cancelWaiting = false
@@ -211,11 +239,12 @@ class TldhEngine private constructor(private val context: Context) {
 
     val work: Flow<WorkStatus?> = combine(
         _flow,
+        _secondPass,
         _models,
         updates?.state ?: flowOf<UpdateUiState>(UpdateUiState.Idle)
-    ) { flow, models, update -> workStatus(flow, models, update) }.distinctUntilChanged()
+    ) { flow, secondPass, models, update -> workStatus(flow, secondPass, models, update) }.distinctUntilChanged()
 
-    fun currentWork(): WorkStatus? = workStatus(_flow.value, _models.value, updates?.state?.value ?: UpdateUiState.Idle)
+    fun currentWork(): WorkStatus? = workStatus(_flow.value, _secondPass.value, _models.value, updates?.state?.value ?: UpdateUiState.Idle)
 
     /** The activity came to the front: on start, on return from the background and after rotation. */
     fun onVisible() {
@@ -226,7 +255,7 @@ class TldhEngine private constructor(private val context: Context) {
         val record = activeRecord ?: return
         // Never in the middle of the work: a running job is checked again on the next return. Waiting is no work.
         val waiting = (_flow.value as? TldhUiState.Processing)?.info?.cooling == true
-        if (processingJob?.isActive == true && !waiting) return
+        if ((processingJob?.isActive == true && !waiting) || checkJob?.isActive == true) return
         if (JobRecovery.isExpired(record.createdAtMs, System.currentTimeMillis())) endSession(TOAST_EXPIRED)
     }
 
@@ -298,7 +327,7 @@ class TldhEngine private constructor(private val context: Context) {
         activeRecord = ready
         unprepared = null
         val prepareMs = SystemClock.elapsedRealtime() - prepareStarted
-        val model = _models.value.active ?: return TldhUiState.NeedsModel
+        val model = _models.value.first ?: return TldhUiState.NeedsModel
         return runTranscription(countAttempt(ready, model), model, token, prepareMs)
     }
 
@@ -338,34 +367,43 @@ class TldhEngine private constructor(private val context: Context) {
     ): TldhUiState.Result {
         val recognizer = recognizers.getValue(model.engine)
         val pcm = jobStore.pcmFileOf(start.id)
+        val checkFollows = _models.value.let { it.autoCheck && it.canCheck } && model == TinyAsrGerman
         val levels = withContext(Dispatchers.IO) {
             jobStore.removeRunFiles(start.id)
             runCatching { WaveformSampler.levels(pcm, WAVEFORM_BARS) }.getOrDefault(emptyList())
         }
         updateProcessing(token) {
-            it.copy(stage = ProcessingStage.Transcribe, prepareMs = prepareMs, levels = levels, progress = 0, windowMs = model.engine.windowMs)
+            it.copy(
+                stage = ProcessingStage.Transcribe,
+                prepareMs = prepareMs,
+                levels = levels,
+                progress = 0,
+                windowMs = model.engine.windowMs,
+                checkFollows = checkFollows
+            )
         }
 
         testJob?.cancel()
         val (ready, threads, run, performance) = recognizing.withLock {
             val (ready, state) = phoneReady(start, model, token)
             val threads = threadsFor(model.engine, state)
-            val (run, performance) = recognize(ready, model, recognizer, pcm, token, threads.count)
+            val (run, performance) = recognize(
+                ready,
+                model,
+                pcm,
+                threads.count,
+                onText = { text -> updateProcessing(token) { it.copy(liveText = (it.liveText + " " + text).trim()) } },
+                onProgress = { progress, elapsedMs ->
+                    val remaining = UiText.estimateRemainingSeconds(progress, elapsedMs)
+                    updateProcessing(token) { it.copy(progress = progress, remainingSeconds = UiText.steadyRemaining(it.remainingSeconds, remaining)) }
+                }
+            )
             noteSpeed(model, pcm, run, state)
             Recognized(ready, threads, run, performance)
         }
         updateProcessing(token) { it.copy(stage = ProcessingStage.Summarize, progress = 100) }
         val summarizeStarted = SystemClock.elapsedRealtime()
-        val (gaps, possibleGaps) = withContext(Dispatchers.IO) {
-            runCatching {
-                val clear = SpeechGaps.find(pcm, start.sampleRate, run)
-                clear to SpeechGaps.findPossible(pcm, start.sampleRate, run, clear)
-            }
-                .onFailure { Log.w(TAG, "Missing speech not checked", it) }
-                .getOrDefault(emptyList<SpeechGap>() to emptyList())
-        }
-
-        val modelName = "${model.displayName} (${model.qualityLabel}) · ${recognizer.details} · ${threads.count} Threads (${threads.reason})"
+        val (gaps, possibleGaps) = findGaps(pcm, start.sampleRate, run)
         val resultSubtitle = listOfNotNull(ready.subtitle, UiText.transcribedIn(run.elapsedMs)).joinToString(" · ")
         val record = ready.copy(
             status = JobStatus.DONE,
@@ -375,10 +413,11 @@ class TldhEngine private constructor(private val context: Context) {
             gaps = gaps,
             possibleGaps = possibleGaps,
             performance = performance,
-            modelName = modelName,
+            modelName = nameOf(model, recognizer, threads),
             elapsedMs = run.elapsedMs,
             // About to be shown for the first time; reset in onResultShown.
-            resultOpens = 1
+            resultOpens = 1,
+            check = CheckRecord(CheckStatus.OPEN).takeIf { checkFollows }
         )
         activeRecord = record
         storeIfPossible(record)
@@ -389,6 +428,18 @@ class TldhEngine private constructor(private val context: Context) {
         if (uiVisible && remaining > 0) delay(remaining)
         return result
     }
+
+    private suspend fun findGaps(pcm: File, sampleRate: Int, run: RecognitionResult): Pair<List<SpeechGap>, List<SpeechGap>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clear = SpeechGaps.find(pcm, sampleRate, run)
+            clear to SpeechGaps.findPossible(pcm, sampleRate, run, clear)
+        }
+            .onFailure { Log.w(TAG, "Missing speech not checked", it) }
+            .getOrDefault(emptyList<SpeechGap>() to emptyList())
+    }
+
+    private fun nameOf(model: RecognitionModel, recognizer: SpeechRecognizer, threads: Threads) =
+        "${model.displayName} (${model.qualityLabel}) · ${recognizer.details} · ${threads.count} Threads (${threads.reason})"
 
     private data class Recognized(val job: JobRecord, val threads: Threads, val run: RecognitionResult, val performance: List<String>)
 
@@ -479,11 +530,13 @@ class TldhEngine private constructor(private val context: Context) {
     private suspend fun recognize(
         job: JobRecord,
         model: RecognitionModel,
-        recognizer: SpeechRecognizer,
         pcm: File,
-        token: Int,
-        threads: Int
+        threads: Int,
+        onText: (String) -> Unit = {},
+        /** The share that is done, and how long it took. */
+        onProgress: (Int, Long) -> Unit
     ): Pair<RecognitionResult, List<String>> {
+        val recognizer = recognizers.getValue(model.engine)
         val transcribeStarted = SystemClock.elapsedRealtime()
         val probe = withContext(Dispatchers.IO) { PerformanceProbe(context) { uiVisible }.also { it.sample(0) } }
         val lastProgress = AtomicInteger(0)
@@ -505,15 +558,14 @@ class TldhEngine private constructor(private val context: Context) {
                     ),
                     RecognitionListener(
                         onStarted = { process -> probe.pid = PerformanceProbe.pidOf(process, recognizer.executable) },
-                        onText = { text -> updateProcessing(token) { it.copy(liveText = (it.liveText + " " + text).trim()) } },
+                        onText = onText,
                         onProgress = { reported ->
                             if (BuildConfig.DEBUG) Log.d(PerformanceProbe.TAG, "t=${SystemClock.elapsedRealtime()} ${model.engine.label} progress $reported")
                             // The bar never goes back.
                             val progress = lastProgress.accumulateAndGet(reported, ::maxOf)
                             // A sample right at the step, so the window's time is known exactly.
                             probe.sample(progress)
-                            val remaining = UiText.estimateRemainingSeconds(progress, SystemClock.elapsedRealtime() - transcribeStarted)
-                            updateProcessing(token) { it.copy(progress = progress, remainingSeconds = UiText.steadyRemaining(it.remainingSeconds, remaining)) }
+                            onProgress(progress, SystemClock.elapsedRealtime() - transcribeStarted)
                         }
                     )
                 )
@@ -581,7 +633,7 @@ class TldhEngine private constructor(private val context: Context) {
     }
 
     /** What the result screen needs. A restored result is built exactly like a fresh one. */
-    private fun resultOf(record: JobRecord, pcm: File?): TldhUiState.Result {
+    private fun resultOf(record: JobRecord, pcm: File?, doubtful: Set<Int> = emptySet()): TldhUiState.Result {
         val blank = record.transcript.isNullOrBlank()
         // Jobs from before the model was stored were all done by Whisper.
         val recognition = RecognitionModels.byId(record.modelId)?.engine ?: RecognitionEngine.WHISPER
@@ -603,7 +655,8 @@ class TldhEngine private constructor(private val context: Context) {
             gaps = record.gaps,
             possibleGaps = record.possibleGaps,
             muchMissing = SpeechGaps.isMuch(record.gaps, audioMs = (record.pcmBytes ?: 0L) / 2 * 1000 / record.sampleRate),
-            mayOmitWords = recognition.mayOmitWords
+            mayOmitWords = recognition.mayOmitWords,
+            doubtful = doubtful
         )
         val source = when (record.origin) {
             AudioOrigin.FILE.name -> "Audiodatei öffnen (ACTION_OPEN_DOCUMENT)"
@@ -626,9 +679,215 @@ class TldhEngine private constructor(private val context: Context) {
         }
         val current = _flow.value
         if (current is TldhUiState.Processing && current.info.token == token) {
-            _flow.value = outcome
-            if (!uiVisible) WorkNotifications.notifyFinished(context, outcome)
+            val record = activeRecord
+            if (outcome is TldhUiState.Result && record != null) showUnchecked(record, outcome) else _flow.value = outcome
+            // With a second pass to follow, the work is not over yet.
+            if (!uiVisible && _secondPass.value !is SecondPass.Running) WorkNotifications.notifyFinished(context, outcome)
         }
+    }
+
+    // --- The second pass ---
+
+    private class Versions(val quick: TldhUiState.Result, val accurate: TldhUiState.Result, checked: CheckedText) {
+        val done = SecondPass.Done(checked.comparison.differences.size, checked.critical.size)
+    }
+
+    /** Shows a result that is not checked (yet), and starts the check if it is still to be done. */
+    private fun showUnchecked(record: JobRecord, result: TldhUiState.Result) {
+        val check = record.check
+        val possible = result.transcription.pcmFile != null && _models.value.canCheck && record.modelId == TinyAsrGerman.id
+        resultShown.value = false
+        // Before the result, so that the service does not see a moment without work.
+        _secondPass.value = when {
+            check?.status == CheckStatus.OPEN && possible -> SecondPass.Running(0)
+            check?.status == CheckStatus.STOPPED -> SecondPass.Stopped(check.stop)
+            possible -> SecondPass.Stopped(null)
+            else -> null
+        }
+        _flow.value = result
+        if (_secondPass.value is SecondPass.Running) {
+            startWorkService()
+            checkJob = scope.launch { check() }
+        }
+    }
+
+    /** "Genauer prüfen". If something was in the way before, the user has seen that and wants it anyway. */
+    fun checkNow() {
+        val stopped = _secondPass.value as? SecondPass.Stopped ?: return
+        val result = _flow.value as? TldhUiState.Result ?: return
+        if (activeRecord == null || !_models.value.canCheck || result.transcription.pcmFile == null) return
+        when (stopped.reason) {
+            CheckStop.POWER_SAVE -> checkInsistedOn += RunVerdict.POWER_SAVE_MODE
+            CheckStop.HEAT -> checkInsistedOn += RunVerdict.WAIT_UNTIL_COOLER
+            else -> Unit
+        }
+        // The process of a cancelled run may still be ending; the new run waits for that.
+        _secondPass.value = SecondPass.Running(0)
+        startWorkService()
+        checkJob = scope.launch {
+            store { it.copy(check = CheckRecord(CheckStatus.OPEN)) }
+            check()
+        }
+    }
+
+    /** "Abbrechen" while "Genau" checks. The text of "Schnell" stays. */
+    fun cancelCheck() {
+        if (_secondPass.value !is SecondPass.Running) return
+        checkJob?.cancel()
+        checkJob = scope.launch { stopCheck(CheckStop.CANCELLED) }
+    }
+
+    /** Switches between both texts of a checked voice note. */
+    fun showVersion(accurate: Boolean) {
+        val both = versions ?: return
+        if (_flow.value is TldhUiState.Result) _flow.value = if (accurate) both.accurate else both.quick
+    }
+
+    /** Runs "Genau" on the working copy the result was made from. Whatever goes wrong here leaves the result alone. */
+    private suspend fun check() {
+        // First the result has to be on the screen for a moment: if the app dies now, it is not showing it that failed.
+        if (uiVisible) withTimeoutOrNull(RESULT_SHOWN_MAX_MS) { resultShown.first { it } }
+        try {
+            val id = (activeRecord ?: return).id
+            val pcm = jobStore.pcmFileOf(id)
+            val recognizer = recognizers.getValue(CohereNano.engine)
+            val (_, threads, run, performance) = recognizing.withLock {
+                val state = withContext(Dispatchers.IO) { phone.state() }
+                val verdict = RunCheck.decide(
+                    CohereNano.needs,
+                    state,
+                    insisted = RunVerdict.POWER_SAVE_MODE in checkInsistedOn,
+                    evenIfHot = RunVerdict.WAIT_UNTIL_COOLER in checkInsistedOn
+                )
+                val inTheWay = when (verdict) {
+                    RunVerdict.START -> null
+                    RunVerdict.TOO_LITTLE_MEMORY -> CheckStop.MEMORY
+                    RunVerdict.POWER_SAVE_MODE -> CheckStop.POWER_SAVE
+                    RunVerdict.WAIT_UNTIL_COOLER -> CheckStop.HEAT
+                }
+                if (inTheWay != null) {
+                    stopCheck(inTheWay)
+                    return
+                }
+                val counted = (activeRecord ?: return).let { it.copy(resultOpens = 0, check = CheckRecord(CheckStatus.OPEN, (it.check?.attempts ?: 0) + 1)) }
+                // Without a stored count nothing starts: it could repeat on every start.
+                withContext(storing) { jobStore.write(counted) }
+                activeRecord = counted
+                val threads = threadsFor(CohereNano.engine, state)
+                val running = currentCoroutineContext()[Job]
+                val (run, performance) = recognize(counted, CohereNano, pcm, threads.count) { progress, _ ->
+                    // A process that is being ended can still have something to say.
+                    _secondPass.update { if (it is SecondPass.Running && running?.isActive == true) SecondPass.Running(progress) else it }
+                }
+                noteSpeed(CohereNano, pcm, run, state)
+                Recognized(counted, threads, run, performance)
+            }
+            if (run.transcript.isBlank() && !activeRecord?.transcript.isNullOrBlank()) {
+                // No text at all is no better version of one.
+                stopCheck(CheckStop.FAILED)
+                return
+            }
+            val (gaps, possibleGaps) = findGaps(pcm, (activeRecord ?: return).sampleRate, run)
+            val checked = (activeRecord ?: return).let { record ->
+                record.copy(
+                    // In the background the accurate text is about to be shown for the first time.
+                    resultOpens = if (uiVisible) record.resultOpens else 1,
+                    check = CheckRecord(
+                        CheckStatus.DONE,
+                        attempts = record.check?.attempts ?: 1,
+                        result = CheckResult(
+                            transcript = run.transcript.takeIf { it.isNotBlank() },
+                            words = run.words,
+                            gaps = gaps,
+                            possibleGaps = possibleGaps,
+                            performance = performance,
+                            modelId = CohereNano.id,
+                            modelName = nameOf(CohereNano, recognizer, threads),
+                            elapsedMs = run.elapsedMs
+                        )
+                    )
+                )
+            }
+            val both = withContext(Dispatchers.Default) { versionsOf(checked, pcm) }
+            activeRecord = checked
+            storeIfPossible(checked)
+            showChecked(both)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Check failed: ${error.javaClass.simpleName}")
+            stopCheck(
+                when {
+                    error is DamagedModelException -> CheckStop.DAMAGED
+                    isMemoryShort(error) -> CheckStop.MEMORY
+                    else -> CheckStop.FAILED
+                }
+            )
+        }
+    }
+
+    /** Never changes a text somebody is reading: there the accurate one is only offered. */
+    private fun showChecked(both: Versions) {
+        versions = both
+        if (!uiVisible) _flow.value = both.accurate
+        _secondPass.value = both.done
+        if (!uiVisible) WorkNotifications.notifyFinished(context, both.accurate)
+    }
+
+    private suspend fun stopCheck(reason: CheckStop) {
+        _secondPass.value = SecondPass.Stopped(reason)
+        // Somebody who has not read the text yet learns that it is there now.
+        if (!uiVisible && !resultShown.value && reason != CheckStop.CANCELLED) WorkNotifications.notifyFinished(context, _flow.value)
+        store { it.copy(check = CheckRecord(CheckStatus.STOPPED, it.check?.attempts ?: 0, reason)) }
+    }
+
+    /** Changes the state of the open voice note, as it is now, and stores it. */
+    private suspend fun store(change: (JobRecord) -> JobRecord) {
+        val changed = change(activeRecord ?: return)
+        activeRecord = changed
+        storeIfPossible(changed)
+    }
+
+    /** Both texts of a checked job. Takes a moment, so call it off the main thread. */
+    private fun versionsOf(record: JobRecord, pcm: File?): Versions {
+        val result = requireNotNull(record.check?.result)
+        val source = record.subtitle.removeSuffix(" · ${UiText.transcribedIn(record.elapsedMs)}")
+        val accurate = record.copy(
+            subtitle = listOfNotNull(source, UiText.checkedIn(result.elapsedMs)).joinToString(" · "),
+            transcript = result.transcript,
+            words = result.words,
+            gaps = result.gaps,
+            possibleGaps = result.possibleGaps,
+            performance = result.performance,
+            modelId = result.modelId,
+            modelName = result.modelName,
+            elapsedMs = result.elapsedMs
+        )
+        val comparison = TextComparison.of(record.words, result.words)
+        val critical = comparison.critical(record.words, result.words, result.gaps)
+        val checked = CheckedText(comparison, record.words, critical)
+        val shown = resultOf(accurate, pcm, doubtful = critical.flatMap { it.difference.accurate.from until it.difference.accurate.to }.toSet())
+        val details = "Vergleich mit „Schnell“: ${UiText.differences(comparison.differences.size)}, davon ${critical.size} bei Zahlen, Zeiten oder Verneinungen"
+        return Versions(
+            quick = resultOf(record, pcm),
+            accurate = shown.copy(
+                summary = shown.summary.copy(technicalDetails = shown.summary.technicalDetails + details),
+                checked = checked
+            ),
+            checked = checked
+        )
+    }
+
+    /** What a restart does with the check of a stored result. */
+    private fun checkAfterRestart(record: JobRecord): JobRecord {
+        val check = record.check?.takeIf { it.status == CheckStatus.OPEN } ?: return record
+        val stop = when {
+            cancelWaiting -> CheckStop.CANCELLED
+            check.attempts >= JobRecovery.MAX_ATTEMPTS -> CheckStop.INTERRUPTED
+            else -> return record
+        }
+        return record.copy(check = CheckRecord(CheckStatus.STOPPED, check.attempts, stop))
     }
 
     /**
@@ -672,14 +931,14 @@ class TldhEngine private constructor(private val context: Context) {
         return TldhUiState.Interrupted(
             title = record?.title ?: unprepared?.let { UiText.title(it.origin) } ?: "Sprachnachricht",
             problem = problem,
-            triedWith = open?.let { RecognitionModels.byId(it.modelId) ?: _models.value.active },
+            triedWith = open?.let { RecognitionModels.byId(it.modelId) ?: _models.value.first },
             damaged = damaged
         )
     }
 
     /** What [record] goes on with: the recognition it was started with, if it is still there. */
     private fun modelFor(record: JobRecord): RecognitionModel? =
-        _models.value.let { models -> if (record.modelId == null) models.active else models.installed.firstOrNull { it.id == record.modelId } }
+        _models.value.let { models -> if (record.modelId == null) models.first else models.installed.firstOrNull { it.id == record.modelId } }
 
     /**
      * Transcribes a stored job again, from its working copy and with the model it was started with. If
@@ -730,6 +989,10 @@ class TldhEngine private constructor(private val context: Context) {
     private fun endActiveJob() {
         unprepared = null
         insistedOn = emptySet()
+        checkInsistedOn = emptySet()
+        checkJob?.cancel()
+        _secondPass.value = null
+        versions = null
         val ended = listOfNotNull(activeRecord?.id) + unreadable
         activeRecord = null
         unreadable = emptyList()
@@ -768,7 +1031,7 @@ class TldhEngine private constructor(private val context: Context) {
             _flow.value = TldhUiState.Idle
         }
         if (recovered == null) return
-        val record = recovered.record
+        val record = checkAfterRestart(recovered.record)
         val action = recovered.action
         if (action is RecoveryAction.Discard) {
             _toast.value = when (action.reason) {
@@ -811,27 +1074,32 @@ class TldhEngine private constructor(private val context: Context) {
         val counted = record.copy(resultOpens = record.resultOpens + 1)
         activeRecord = counted
         storeIfPossible(counted)
-        _flow.value = try {
-            withContext(Dispatchers.IO) {
-                // Without a usable copy the text is still worth showing, only listening is off.
-                resultOf(counted, jobStore.pcmFileOf(counted.id).takeIf { jobStore.pcmComplete(counted) })
+        try {
+            // Without a usable copy the text is still worth showing, only listening is off.
+            val pcm = withContext(Dispatchers.IO) { jobStore.pcmFileOf(counted.id).takeIf { jobStore.pcmComplete(counted) } }
+            if (counted.check?.status == CheckStatus.DONE) {
+                val both = withContext(Dispatchers.Default) { versionsOf(counted, pcm) }
+                versions = both
+                _secondPass.value = both.done
+                _flow.value = both.accurate
+            } else {
+                showUnchecked(counted, withContext(Dispatchers.Default) { resultOf(counted, pcm) })
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Stored result not readable: ${error.javaClass.simpleName}")
-            interrupted(counted, RunFailures.RESULT_NOT_SHOWN)
+            _flow.value = interrupted(counted, RunFailures.RESULT_NOT_SHOWN)
         }
     }
 
     /** The result is on screen, so showing it does not crash the app. */
     fun onResultShown() {
         val record = activeRecord ?: return
-        if (_flow.value !is TldhUiState.Result || record.resultOpens == 0) return
-        val shown = record.copy(resultOpens = 0)
-        activeRecord = shown
-        scope.launch { storeIfPossible(shown) }
+        if (_flow.value !is TldhUiState.Result) return
+        resultShown.value = true
+        if (record.resultOpens > 0) scope.launch { store { it.copy(resultOpens = 0) } }
     }
 
     /** "Erneut versuchen": reads, prepares, transcribes or shows the voice note again, whatever is missing. */
@@ -931,6 +1199,10 @@ class TldhEngine private constructor(private val context: Context) {
             restoreJob.join()
             cancelWaiting = false
         }
+        if (_secondPass.value is SecondPass.Running) {
+            cancelCheck()
+            return
+        }
         // Not only Processing: a resumed job counts its attempt before it shows up as that, and a job
         // that failed or was interrupted too often is waiting for an answer.
         val unfinished = (activeRecord != null || unprepared != null || unreadable.isNotEmpty()) && activeRecord?.status != JobStatus.DONE
@@ -946,10 +1218,24 @@ class TldhEngine private constructor(private val context: Context) {
         prefs.edit().putInt(KEY_THREADS, choice).apply()
     }
 
+    /** Whoever picks "Genau" although "Schnell" is there as well wants to read only that. */
     fun activateModel(spec: RecognitionModel) {
         if (_models.value.testing != null) return
+        if (spec == CohereNano && _models.value.canCheck) keepAutoCheck(false)
         modelStore.setActive(spec)
         _models.update { it.copy(active = spec, error = null) }
+    }
+
+    /** "Automatisch genau prüfen". Either way the text of "Schnell" comes first. */
+    fun setAutoCheck(on: Boolean) {
+        if (_models.value.testing != null) return
+        activateModel(TinyAsrGerman)
+        keepAutoCheck(on)
+    }
+
+    private fun keepAutoCheck(on: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CHECK, on).apply()
+        _models.update { it.copy(autoCheck = on) }
     }
 
     fun useInstalledModel(spec: RecognitionModel) {
@@ -1007,6 +1293,8 @@ class TldhEngine private constructor(private val context: Context) {
                 _models.update { it.copy(download = null, testing = spec) }
                 val result = testModel(spec)
                 if (result == null || result.passed) {
+                    // Chosen for a voice note that "Schnell" could not do: then it is not to come first again.
+                    if ((_flow.value as? TldhUiState.ChooseRecognition)?.reload == false && spec == CohereNano && _models.value.canCheck) keepAutoCheck(false)
                     modelStore.setActive(spec)
                     _models.update { it.copy(active = spec) }
                     continueAfterSetup()
@@ -1057,10 +1345,9 @@ class TldhEngine private constructor(private val context: Context) {
     val phoneTier: DeviceTier get() = tier
     val phoneRamGb: Int get() = phone.hardware.soldWithGb
 
-    /** "Messen" in the settings: takes the time of the recognition in use. */
-    fun measureSpeed() {
-        val spec = _models.value.active ?: return
-        if (_models.value.busy || _flow.value is TldhUiState.Processing) return
+    /** "Messen" in the settings. */
+    fun measureSpeed(spec: RecognitionModel) {
+        if (_models.value.busy || spec !in _models.value.installed || _flow.value is TldhUiState.Processing || _secondPass.value is SecondPass.Running) return
         _models.update { it.copy(testing = spec, error = null) }
         startWorkService()
         downloadJob = scope.launch { testModel(spec) }
@@ -1157,20 +1444,23 @@ class TldhEngine private constructor(private val context: Context) {
         runCatching { context.startService(Intent(context, TldhWorkService::class.java)) }
     }
 
-    private fun workStatus(flow: TldhUiState, models: ModelUiState, update: UpdateUiState): WorkStatus? {
+    private fun workStatus(flow: TldhUiState, secondPass: SecondPass?, models: ModelUiState, update: UpdateUiState): WorkStatus? {
         if (flow is TldhUiState.Processing) {
             val info = flow.info
             if (info.cooling) return WorkStatus("Dein Handy ist zu warm", "Startet von selbst, wenn es abgekühlt ist", null, true, waiting = true)
             return when (info.stage) {
                 ProcessingStage.Prepare -> WorkStatus("Wird vorbereitet", "Sprachnachricht", null, true)
                 ProcessingStage.Transcribe -> WorkStatus(
-                    UiText.progressTitle(info.progress, info.remainingSeconds),
+                    UiText.progressTitle(info.progress, info.remainingSeconds, info.checkFollows),
                     "Sprachnachricht",
                     info.progress,
                     true
                 )
-                ProcessingStage.Summarize -> WorkStatus("Gleich fertig", "Sprachnachricht", null, true)
+                ProcessingStage.Summarize -> WorkStatus(if (info.checkFollows) "Gleich lesbar" else "Gleich fertig", "Sprachnachricht", null, true)
             }
+        }
+        if (secondPass is SecondPass.Running) {
+            return WorkStatus(UiText.checking(secondPass.progress), "Der schnelle Text ist schon lesbar.", secondPass.progress, true)
         }
         models.download?.let { download ->
             val percent = (download.progress * 100).toInt()
@@ -1195,11 +1485,15 @@ class TldhEngine private constructor(private val context: Context) {
         private const val FINISH_ANIMATION_MS = 650L
         private const val PREFS = "tldh_settings"
         private const val KEY_THREADS = "whisper_threads"
+        private const val KEY_AUTO_CHECK = "auto_check"
         private const val JOBS_DIR = "jobs"
         private const val TEST_DIR = "self-test"
         private const val TEST_SENTENCE = "sentence-de.ulaw"
         private const val PCM_SAMPLE_RATE = 16_000
         private const val WAITING_SETTLED_MS = 1_000L
+
+        /** If the result is not on the screen by then, something else is, and the check starts all the same. */
+        private const val RESULT_SHOWN_MAX_MS = 5_000L
 
         @Volatile
         private var instance: TldhEngine? = null

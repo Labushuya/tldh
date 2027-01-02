@@ -19,7 +19,7 @@
 ## How it works
 
 1. In WhatsApp, long-press a voice note → **Share** → **tl;dh**, or tap **Audiodatei öffnen** in the app.
-2. tl;dh transcribes it on the device with [TinyASR](https://github.com/dkaraush/tinyasr), usually within seconds. If you want it more exact, choose [Cohere Transcribe](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) through [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), or [whisper.cpp](https://github.com/ggml-org/whisper.cpp). You can watch the waveform fill and the first sentences appear, or put the phone away: processing continues in the background and a notification tells you when it's ready.
+2. tl;dh transcribes it on the device with [TinyASR](https://github.com/dkaraush/tinyasr), usually within seconds. On phones with 6 GB or more you can add [Cohere Transcribe](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) through [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp): it then checks the quick text by itself while you read, and shows where the two understood something different. [whisper.cpp](https://github.com/ggml-org/whisper.cpp) is the way out if TinyASR does not work on a phone. You can watch the waveform fill and the first sentences appear, or put the phone away: processing continues in the background and a notification tells you when it's ready.
 3. You get the result:
    - **Kurz gesagt** – the most informative sentences, word for word from the transcript.
    - **Stellen prüfen** – uncertain words that can change the meaning (times, numbers, durations and negations first, then conditions and must/can), each with a play button for that exact moment.
@@ -46,7 +46,7 @@ Details: [docs/privacy.md](docs/privacy.md).
 
 Download `tldh-<version>.apk` from the [latest release](https://github.com/Labushuya/tldh/releases/latest) and open it. Later updates come from inside the app (**Einstellungen → Updates → Prüfen**); every APK is checked against its SHA-256 before Android's installer opens. No background polling, no silent installs.
 
-Requirements: Android 10 or newer on a 64-bit ARM phone (arm64-v8a). "Schnell" runs on every such phone and needs about 150 MB of memory while it works. "Genau" needs about 650 MB and the Whisper models about 285 and 490 MB, and tl;dh wants at least 1.5 GB to stay free besides them, which is tight on phones with 4 GB. "Genau" is therefore only offered from 6 GB on. On first use the app downloads a recognition model. "Schnell" is the default; the others can be chosen in the settings:
+Requirements: Android 10 or newer on a 64-bit ARM phone (arm64-v8a). "Schnell" runs on every such phone and needs about 150 MB of memory while it works. "Genau" needs about 650 MB and the Whisper models about 285 and 490 MB, and tl;dh wants at least 1.5 GB to stay free besides them, which is tight on phones with 4 GB. "Genau" is therefore only offered from 6 GB on. On first use the app downloads the model of "Schnell". On phones that can do it, the start screen then offers "Genau". Whisper is offered only to those who already use it, or if "Schnell" fails:
 
 | Mode | Download | For |
 |---|---:|---|
@@ -54,6 +54,8 @@ Requirements: Android 10 or newer on a 64-bit ARM phone (arm64-v8a). "Schnell" r
 | **Genau** · Cohere Transcribe 2 Nano (Q4_K_M) | 335 MB | phones with 6 GB or more: the fewest mishearings of all; a 5-minute note took 33 to 87 seconds on three phones |
 | Ausgewogen · Whisper base (q5_1) | 60 MB | every arm64 phone |
 | Gründlich · Whisper small (q5_1) | 190 MB | phones with dotprod/fp16 CPU and ≥ 6 GB RAM; clearly fewer mishearings than Ausgewogen, but the slowest. Called "Genau" in earlier versions |
+
+With both "Schnell" and "Genau" on the phone, every voice note is read by "Schnell" first and then checked by "Genau" (**Einstellungen → Automatisch genau prüfen**).
 
 tl;dh goes by what your phone has left at the moment, so Android and your other apps stay fluent:
 

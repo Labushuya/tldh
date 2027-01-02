@@ -57,8 +57,11 @@ object TranscriptAnalyzer {
         "wochen", "woche", "monate", "monat", "jahre", "jahr", "mal", "abend", "abends", "früh", "morgen", "mittag"
     )
 
-    /** [gaps]: speech the recognition left out; nothing is joined across it. */
-    fun analyze(words: List<TranscriptWord>, gaps: List<SpeechGap> = emptyList()): TranscriptAnalysis {
+    /**
+     * @param gaps speech the recognition left out; nothing is joined across it.
+     * @param doubtful words another recognition understood in a different way. A date or number with one of them is unsure.
+     */
+    fun analyze(words: List<TranscriptWord>, gaps: List<SpeechGap> = emptyList(), doubtful: Set<Int> = emptySet()): TranscriptAnalysis {
         if (words.isEmpty()) return TranscriptAnalysis("", emptyList(), emptyList(), emptyList(), emptyList())
         val sentences = SentenceSplitter.split(words, gaps)
         val findings = CriticalWordDetector.findAll(words, sentences)
@@ -74,7 +77,7 @@ object TranscriptAnalyzer {
             }
         }
 
-        val phrases = dateAndNumberPhrases(words, findings, gaps)
+        val phrases = dateAndNumberPhrases(words, findings, gaps, doubtful)
         return TranscriptAnalysis(
             tldr = tldr(sentences, words, findings),
             questions = questions.distinct().take(3),
@@ -143,7 +146,8 @@ object TranscriptAnalyzer {
     private fun dateAndNumberPhrases(
         words: List<TranscriptWord>,
         findings: List<CriticalFinding>,
-        gaps: List<SpeechGap>
+        gaps: List<SpeechGap>,
+        doubtful: Set<Int>
     ): Map<String, ConfidenceLevel> {
         val cuts = gaps.map { it.wordsBefore(words) }.toSet()
         fun isLast(i: Int) = endsSentence(words[i].text) || i + 1 in cuts
@@ -170,7 +174,7 @@ object TranscriptAnalyzer {
                 }
             }
             val phrase = (start..end).joinToString(" ") { words[it].text }.trimEnd(',', '.', '!', '?', ';', ':')
-            val confidence = (start..end).maxOf { words[it].confidence }
+            val confidence = (start..end).maxOf { if (it in doubtful) ConfidenceLevel.SEHR_UNSICHER else words[it].confidence }
             phrases[phrase] = phrases[phrase]?.let { maxOf(it, confidence) } ?: confidence
             previousEnd = end
             index = end + 1

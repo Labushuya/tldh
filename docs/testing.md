@@ -8,6 +8,8 @@
 - `ui/TldhAppTest` opens the real activity: back gesture, setup, failure and result screens of a restored voice note.
 - `job/*Test` cover the stored state, recovery decisions and the deletion guard. The symbolic-link tests are skipped on Windows without Developer Mode; in CI they must run and fail otherwise.
 - `engine/AccurateRecognitionTest` does the same for "Genau" (Cohere Transcribe): who gets it, power saving mode, memory, mobile data, a long recording in pieces, restart after a crash.
+- `engine/SecondPassTest`: first "Schnell", then "Genau" in the real engine: offered while somebody reads, shown at once in the background, short of memory, hot, in power saving mode, cancelled, closed, a new voice note meanwhile, a crash in every phase, the switch, and a text of 15 minutes without holding up the main thread.
+- `analysis/TextComparisonTest`: what counts as a difference between two texts and what is only spelling, how words are aligned, and how they are marked. All examples are made up.
 - `engine/QuickRecognitionTest` does the same for "Schnell" (TinyASR): new and existing installations, the recognition stored with a job, cut-off output, cancelling, files of a dead run.
 - `transcription/SpeechGapsTest` and `engine/MissingSpeechTest`: speech without words at the start, in the middle and at the end, silence, wind, music and laughter, storing and restoring. All sounds are made up in `TestSounds`.
 - `audio/SnippetPlayerTest` compares what is played with the part of the recording that was asked for.
@@ -49,7 +51,7 @@ With the debug build (`PKG=dev.bitsbots.tldh.debug`):
 
 ## Manual test: "Schnell" (TinyASR)
 
-1. New installation (or app data cleared): share a note. The setup proposes "Schnell" with 34 MB; the note is processed right after the download.
+1. New installation (or app data cleared): share a note. The setup offers only "Schnell" with 34 MB; the note is processed right after the download.
 2. Turn on flight mode during the download: the setup says "Keine Verbindung". Turn it off and tap again: it works. Cancel a download in the notification and start it again.
 3. Update from a version with Whisper: nothing is loaded, notes are still recognized with Whisper, the start screen offers "Neu: Schnell". Load it, share a note, then delete the unused model in the settings.
 4. Listen to single words at the start, in the middle and at the end of a note of several minutes: the word is in the snippet.
@@ -73,6 +75,24 @@ On a phone with 6 GB or more:
 8. Crash the app while a long note runs, reopen: it continues with "Genau".
 
 On a phone with 4 GB, the settings say that "Genau" needs 6 GB, and it cannot be chosen.
+
+For this test turn off "Automatisch genau prüfen" and choose "Genau", so that it runs alone.
+
+## Manual test: first "Schnell", then "Genau"
+
+On a phone with 6 GB or more, with both loaded:
+
+1. Settings: "Automatisch genau prüfen" is on, "Schnell" says "Aktiv", "Genau" says "Prüft danach". The start screen says "Schnell + Genau · bereit".
+2. Share a note of several minutes and stay in the app. The waveform fills once and turns into the mark once. Then the quick text is there, and the line at the top counts up: "Wird genauer geprüft · … %". Scroll and read meanwhile: nothing moves or changes, no stutter.
+3. When it is done, the line offers "Genaue Fassung anzeigen" with the number of differences. Scroll to the middle of the transcript first, then tap: the same place is on the screen, in the accurate text. Tap "Schnelle anzeigen": back to the same place.
+4. Tap a word with a wavy line: the place is played, and the pane says what "Schnell" understood. It stays until you close it. "Stellen prüfen" begins with differences about numbers, times and negations.
+5. Share another note and leave the app as soon as it runs. The notification never says "fertig" while the check runs. At the end it says "Genau geprüft und fertig"; opening it shows the accurate text at once.
+6. Tap "Abbrechen" in the line, and in another note in the notification: the quick text stays, and "Genauer prüfen" starts the check again.
+7. Crash the app during the check (`adb shell am crash $PKG`) and reopen: the quick text is back at once, and the check goes on. Crash it again: it waits for "Genauer prüfen".
+8. Power saving mode on: the quick text stays, and the line says why. "Genauer prüfen" starts it all the same.
+9. Share a new note while the check runs: only the new one is left.
+10. Turn off "Automatisch genau prüfen": a note ends with the quick text, and "Genauer prüfen" is there.
+11. New installation: the setup offers only "Schnell". After closing the first result, the start screen offers "Genau" below "So geht's"; "Nicht jetzt" makes it disappear for good.
 
 ## Manual test: speech that was not understood
 

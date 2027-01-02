@@ -179,21 +179,25 @@ fun DrawScope.drawMarkGlyph(unit: Float, originOffset: Float, color: Color) {
     drawCircle(color, radius = 4f * unit, center = Offset((72f - originOffset) * unit, (54f - originOffset) * unit))
 }
 
-/** Second cue besides color for uncertain words: dotted = unsure, wavy = very unsure. */
-enum class MarkStyle { Dotted, Wavy }
+/** Second cue besides color for uncertain words: dotted = unsure, wavy = very unsure. Faint is dotted without a tint. */
+enum class MarkStyle { Faint, Dotted, Wavy }
 
 /** A marked range; [tag] lets a tap handler find what was marked (e.g. the word index). */
 data class TextMark(val start: Int, val end: Int, val style: MarkStyle, val tag: Int = -1)
 
 fun markColor(style: MarkStyle): Color = when (style) {
-    MarkStyle.Dotted -> TldhColors.Unsure
+    MarkStyle.Faint, MarkStyle.Dotted -> TldhColors.Unsure
     MarkStyle.Wavy -> TldhColors.Danger
 }
 
 /** Marked words read in full text color inside muted text; tint and underline are drawn by MarkedText. */
 val MarkEmphasis = SpanStyle(color = TldhColors.Text)
 
-private fun markTint(style: MarkStyle): Color = markColor(style).copy(alpha = if (style == MarkStyle.Wavy) 0.18f else 0.15f)
+private fun markTint(style: MarkStyle): Color? = when (style) {
+    MarkStyle.Faint -> null
+    MarkStyle.Dotted -> markColor(style).copy(alpha = 0.15f)
+    MarkStyle.Wavy -> markColor(style).copy(alpha = 0.18f)
+}
 
 /**
  * Text whose [marks] get a dotted or wavy underline drawn under the baseline.
@@ -213,6 +217,7 @@ fun MarkedText(
     color: Color = TldhColors.Text,
     maxLines: Int = Int.MAX_VALUE,
     inlineContent: Map<String, InlineTextContent> = emptyMap(),
+    onLayout: ((TextLayoutResult) -> Unit)? = null,
     onMarkTap: ((TextMark) -> Unit)? = null
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -236,7 +241,10 @@ fun MarkedText(
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
         inlineContent = inlineContent,
-        onTextLayout = { layout = it },
+        onTextLayout = {
+            layout = it
+            onLayout?.invoke(it)
+        },
         modifier = modifier
             .then(tapModifier)
             .drawBehind {
@@ -289,16 +297,18 @@ private fun DrawScope.drawMark(segment: MarkSegment, fontPx: Float) {
     val left = segment.left
     val right = segment.right
     val pad = 1.5.dp.toPx()
-    drawRoundRect(
-        color = markTint(segment.style),
-        topLeft = Offset(left - pad, segment.baseline - fontPx * 0.92f),
-        size = Size(right - left + 2 * pad, fontPx * 1.22f),
-        cornerRadius = CornerRadius(3.dp.toPx())
-    )
+    markTint(segment.style)?.let { tint ->
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(left - pad, segment.baseline - fontPx * 0.92f),
+            size = Size(right - left + 2 * pad, fontPx * 1.22f),
+            cornerRadius = CornerRadius(3.dp.toPx())
+        )
+    }
     val y = segment.baseline + 3.dp.toPx()
     val color = markColor(segment.style)
     when (segment.style) {
-        MarkStyle.Dotted -> {
+        MarkStyle.Faint, MarkStyle.Dotted -> {
             val radius = 1.1.dp.toPx()
             val step = 4.dp.toPx()
             var x = left + radius

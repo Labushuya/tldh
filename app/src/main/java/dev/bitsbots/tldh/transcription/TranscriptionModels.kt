@@ -29,7 +29,9 @@ data class TranscriptionOutcome(
     /** So much is missing that the result says so first, see [SpeechGaps.isMuch]. */
     val muchMissing: Boolean = false,
     /** The recognition tends to leave out single words without a trace; the result says so below the text. */
-    val mayOmitWords: Boolean = false
+    val mayOmitWords: Boolean = false,
+    /** Words about numbers, times, amounts or negations that another recognition understood differently. */
+    val doubtful: Set<Int> = emptySet()
 ) {
     val hasTranscript: Boolean = status == TranscriptionStatus.COMPLETED && !transcript.isNullOrBlank()
     val uncertainWords: List<TranscriptWord> get() = words.filter { it.confidence != ConfidenceLevel.SICHER }

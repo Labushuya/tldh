@@ -241,6 +241,7 @@ class AccurateRecognitionTest : EngineTestBase() {
     fun withTooLittleMemoryItWaitsAndQuickHelpsOut() {
         installModel(TinyAsrGerman)
         useAccurate()
+        engine.activateModel(CohereNano)
         // 650 MB for it and 1.5 GB that stay free: a little more than this.
         phone(freeMb = 2_100)
         share(voiceNote())

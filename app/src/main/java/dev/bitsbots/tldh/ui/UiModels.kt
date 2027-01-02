@@ -1,13 +1,18 @@
 package dev.bitsbots.tldh.ui
 
+import dev.bitsbots.tldh.analysis.DifferenceFinding
+import dev.bitsbots.tldh.analysis.TextComparison
 import dev.bitsbots.tldh.device.RunVerdict
 import dev.bitsbots.tldh.engine.RunProblem
+import dev.bitsbots.tldh.job.CheckStop
 import dev.bitsbots.tldh.share.SharedAudio
 import dev.bitsbots.tldh.summarization.AudioSummary
+import dev.bitsbots.tldh.transcription.CohereNano
 import dev.bitsbots.tldh.transcription.RecognitionEngine
 import dev.bitsbots.tldh.transcription.RecognitionModel
 import dev.bitsbots.tldh.transcription.TestResult
 import dev.bitsbots.tldh.transcription.TinyAsrGerman
+import dev.bitsbots.tldh.transcription.TranscriptWord
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.downloadBytes
 import dev.bitsbots.tldh.transcription.storageBytes
@@ -32,7 +37,32 @@ data class ProcessingInfo(
     /** How much audio the recognizer works on at once. */
     val windowMs: Int = 30_000,
     /** Too hot to start: the run waits and then starts by itself. */
-    val cooling: Boolean = false
+    val cooling: Boolean = false,
+    /** "Genau" checks the text afterwards, so reaching the end of this run is not the end of the work. */
+    val checkFollows: Boolean = false
+)
+
+/** How far the check of a text from "Schnell" with "Genau" is. */
+sealed interface SecondPass {
+    data class Running(val progress: Int) : SecondPass
+
+    /** "Genauer prüfen" starts it. [reason] says why it did not run by itself or not to its end. */
+    data class Stopped(val reason: CheckStop?) : SecondPass
+
+    /** Both texts are there, and the user can switch between them. */
+    data class Done(
+        val differences: Int,
+        /** Those about a number, a time, an amount or a negation. */
+        val critical: Int
+    ) : SecondPass
+}
+
+/** What the text of "Genau" is compared with, and what came of it. */
+class CheckedText(
+    val comparison: TextComparison,
+    val quickWords: List<TranscriptWord>,
+    /** The differences that are listed under "Stellen prüfen". */
+    val critical: List<DifferenceFinding>
 )
 
 sealed interface TldhUiState {
@@ -45,7 +75,9 @@ sealed interface TldhUiState {
         val summary: AudioSummary,
         val transcription: TranscriptionOutcome,
         val title: String,
-        val subtitle: String
+        val subtitle: String,
+        /** Set exactly for the text of "Genau" that checked one of "Schnell". */
+        val checked: CheckedText? = null
     ) : TldhUiState
 
     /** The file can't be used; there is no voice note open any more. */
@@ -97,8 +129,31 @@ data class ModelUiState(
     val unsuitable: List<RecognitionModel> = emptyList(),
     /** Start also if memory is short, without asking: the user wanted that once. Can be taken back in the settings. */
     val startsAnyway: Set<RecognitionModel> = emptySet(),
-    val meteredQuestion: MeteredQuestion? = null
+    val meteredQuestion: MeteredQuestion? = null,
+    /** The setting "Automatisch genau prüfen". It is kept while [canCheck] is false, but has no meaning then. */
+    val autoCheck: Boolean = true
 ) {
+    /** "Schnell" and "Genau" are both ready on this phone. */
+    val canCheck: Boolean get() = listOf(TinyAsrGerman, CohereNano).all { it in installed && it !in failed }
+
+    /** The next voice note runs with "Schnell" first and then with "Genau". Whoever uses Whisper keeps it alone. */
+    val checksAfterwards: Boolean get() = autoCheck && canCheck && active?.engine != RecognitionEngine.WHISPER
+
+    /** What the next voice note starts with. */
+    val first: RecognitionModel? get() = if (checksAfterwards) TinyAsrGerman else active
+
+    /** In the order they run. */
+    val inUse: List<RecognitionModel> get() = if (checksAfterwards) listOf(TinyAsrGerman, CohereNano) else listOfNotNull(active)
+
+    /**
+     * What setup and settings offer. Whisper is the way out if "Schnell" does not work on this phone, and stays for
+     * those who have it.
+     */
+    val choices: List<RecognitionModel>
+        get() = offered.filter {
+            it.engine != RecognitionEngine.WHISPER || it in installed || it in unfinished || TinyAsrGerman !in offered || TinyAsrGerman in failed
+        }
+
     /** Nothing about the models can be changed right now. */
     val busy: Boolean get() = download != null || testing != null
 
@@ -113,16 +168,20 @@ data class ModelUiState(
      * smallest download. What failed its test on this phone only comes last.
      */
     val suggestion: RecognitionModel?
-        get() = (listOfNotNull(active) + installed + recommended + offered.sortedBy { it.downloadBytes }).filter { it in offered }.let { order ->
+        get() = (inUse + installed + recommended + offered.sortedBy { it.downloadBytes }).filter { it in offered }.let { order ->
             order.firstOrNull { it !in failed } ?: order.firstOrNull()
         }
 
     /** Not in use: can be deleted without having to load anything again for the next voice note. */
-    val unused: List<RecognitionModel> get() = installed.filter { it != active } + unfinished.keys
+    val unused: List<RecognitionModel> get() = installed.filter { it !in inUse } + unfinished.keys
 
     fun bytesOf(model: RecognitionModel): Long = unfinished[model] ?: model.storageBytes
 
     /** Somebody who set up Whisper in an earlier version and does not have "Schnell" yet. */
     val suggestsQuick: Boolean
         get() = active?.engine == RecognitionEngine.WHISPER && TinyAsrGerman in offered && TinyAsrGerman !in installed && !busy
+
+    /** "Schnell" works here, and this phone could also check its texts. */
+    val suggestsAccurate: Boolean
+        get() = active == TinyAsrGerman && TinyAsrGerman !in failed && CohereNano in offered && CohereNano !in installed && !busy
 }

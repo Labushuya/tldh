@@ -1,6 +1,7 @@
 package dev.bitsbots.tldh.analysis
 
 import dev.bitsbots.tldh.transcription.ConfidenceLevel
+import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TimeSpan
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import kotlin.math.abs
@@ -31,6 +32,9 @@ data class Difference(
     }
 }
 
+/** A critical difference as the result lists it, with the sentence of the accurate text it belongs to. */
+data class DifferenceFinding(val difference: Difference, val category: CriticalCategory, val sentence: String)
+
 /** How strongly a word of the accurate text is marked. */
 enum class WordMark {
     /** "Genau" was not sure, or "Schnell" understood something else. */
@@ -52,6 +56,20 @@ class TextComparison private constructor(
 ) {
     /** The difference a word of the accurate text belongs to. */
     fun at(accurateWord: Int): Difference? = differences.firstOrNull { accurateWord in it.accurate }
+
+    /** What has to be checked by ear first, in the order of the recording. */
+    fun critical(quick: List<TranscriptWord>, accurate: List<TranscriptWord>, gaps: List<SpeechGap>): List<DifferenceFinding> {
+        val sentences = SentenceSplitter.split(accurate, gaps)
+        return differences.filter { it.critical }.map { difference ->
+            val categories = (difference.accurate.of(accurate) + difference.quick.of(quick)).mapNotNull { CriticalWordDetector.categoryOf(it.text) }
+            DifferenceFinding(
+                difference,
+                listOf(CriticalCategory.VERNEINUNG, CriticalCategory.ZEIT).firstOrNull { it in categories } ?: CriticalCategory.ZAHL,
+                // If the accurate text has nothing there, the sentence that goes on or ends there.
+                sentences.firstOrNull { difference.accurate.from in it.firstWord..it.lastWord + (if (difference.accurate.isEmpty) 1 else 0) }?.text.orEmpty()
+            )
+        }
+    }
 
     companion object {
         /** In a longer place only the words that matter themselves are marked clearly, not all of them. */

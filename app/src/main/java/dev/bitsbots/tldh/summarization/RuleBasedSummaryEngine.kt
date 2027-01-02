@@ -25,7 +25,7 @@ class RuleBasedSummaryEngine {
         val durationText = AudioIngestPolicy.formatDuration(metadata.durationMs)
         val transcript = transcription.transcript?.trim()?.takeIf { it.isNotBlank() }
         val analysis = when {
-            transcription.words.isNotEmpty() -> TranscriptAnalyzer.analyze(transcription.words, transcription.gaps)
+            transcription.words.isNotEmpty() -> TranscriptAnalyzer.analyze(transcription.words, transcription.gaps, transcription.doubtful)
             transcript != null -> TranscriptAnalyzer.analyze(transcript)
             else -> null
         }

@@ -84,8 +84,8 @@ fun ProcessingScreen(info: ProcessingInfo, background: BackgroundCheck, onCancel
                 Text(
                     if (info.cooling) "Die Erkennung startet von selbst, sobald es abgekühlt ist." else when (info.stage) {
                         ProcessingStage.Prepare -> "Audio wird vorbereitet."
-                        ProcessingStage.Transcribe -> UiText.remainingText(info.remainingSeconds)
-                        ProcessingStage.Summarize -> "Gleich fertig."
+                        ProcessingStage.Transcribe -> UiText.remainingText(info.remainingSeconds, info.checkFollows)
+                        ProcessingStage.Summarize -> UiText.remainingText(0, info.checkFollows)
                     },
                     style = TldhType.Row.tabular(),
                     color = TldhColors.TextMuted

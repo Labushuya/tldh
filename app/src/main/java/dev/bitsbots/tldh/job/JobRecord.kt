@@ -63,6 +63,50 @@ data class JobMeta(
     }
 }
 
+/** Where the check of a result from "Schnell" with "Genau" stands. */
+enum class CheckStatus(val wire: String) {
+    /** To be done, or running: a restart goes on with it. */
+    OPEN("open"),
+
+    /** It does not go on by itself, see [CheckStop]. */
+    STOPPED("stopped"),
+    DONE("done")
+}
+
+/** Why a check did not run to its end. The result from "Schnell" stays as it is. */
+enum class CheckStop(val wire: String) {
+    MEMORY("memory"),
+    POWER_SAVE("powerSave"),
+    HEAT("heat"),
+
+    /** The app ended twice while it ran. */
+    INTERRUPTED("interrupted"),
+    CANCELLED("cancelled"),
+    DAMAGED("damaged"),
+    FAILED("failed")
+}
+
+/** What a second recognition made of the same recording. The fields mean the same as in [JobRecord]. */
+data class CheckResult(
+    val transcript: String?,
+    val words: List<TranscriptWord>,
+    val gaps: List<SpeechGap> = emptyList(),
+    val possibleGaps: List<SpeechGap> = emptyList(),
+    val performance: List<String> = emptyList(),
+    val modelId: String,
+    val modelName: String,
+    val elapsedMs: Long
+)
+
+data class CheckRecord(
+    val status: CheckStatus,
+    /** Runs started for the check. Counted before each run, like [JobRecord.attempts]. */
+    val attempts: Int = 0,
+    val stop: CheckStop? = null,
+    /** Set exactly if [status] is DONE. */
+    val result: CheckResult? = null
+)
+
 /**
  * One voice note in progress or done. Stored as state.json inside its job folder. [corrections] maps
  * a word index to the user's own spelling; no screen writes it yet, the format is only reserved.
@@ -101,7 +145,9 @@ data class JobRecord(
      * showing it and reset once it was visible, so a result that crashes the app is noticed.
      */
     val resultOpens: Int = 0,
-    val corrections: Map<Int, String> = emptyMap()
+    val corrections: Map<Int, String> = emptyMap(),
+    /** The second pass with "Genau" over a result from "Schnell". Null if nobody asked for one; also in older files. */
+    val check: CheckRecord? = null
 )
 
 /** JSON codec for state.json. Formatversion 1; anything else, or any malformed field, decodes to null. */
@@ -131,16 +177,7 @@ object JobCodec {
         put("sampleRate", record.sampleRate)
         put("pcmBytes", record.pcmBytes ?: JSONObject.NULL)
         put("transcript", record.transcript ?: JSONObject.NULL)
-        put("words", JSONArray().also { array ->
-            record.words.forEach { word ->
-                array.put(JSONObject().apply {
-                    put("t", word.text)
-                    put("s", word.startMs ?: JSONObject.NULL)
-                    put("e", word.endMs ?: JSONObject.NULL)
-                    put("p", word.probability.toDouble())
-                })
-            }
-        })
+        put("words", encodeWords(record.words))
         put("gaps", encodeGaps(record.gaps))
         put("possibleGaps", encodeGaps(record.possibleGaps))
         put("performance", JSONArray(record.performance))
@@ -149,6 +186,7 @@ object JobCodec {
         put("elapsedMs", record.elapsedMs ?: JSONObject.NULL)
         put("resultOpens", record.resultOpens)
         put("corrections", JSONObject().also { obj -> record.corrections.forEach { (index, text) -> obj.put(index.toString(), text) } })
+        record.check?.let { put("check", encodeCheck(it)) }
     }.toString()
 
     /** Returns null for unreadable, unknown or inconsistent data. Never throws. */
@@ -176,9 +214,7 @@ object JobCodec {
             sampleRate = sampleRate,
             pcmBytes = pcmBytes,
             transcript = json.optStringOrNull("transcript"),
-            words = json.getJSONArray("words").let { array ->
-                List(array.length()) { index -> decodeWord(array.getJSONObject(index)) }
-            },
+            words = decodeWords(json.getJSONArray("words")),
             gaps = decodeGaps(json, "gaps"),
             possibleGaps = decodeGaps(json, "possibleGaps"),
             performance = json.getJSONArray("performance").let { array -> List(array.length()) { array.getString(it) } },
@@ -188,9 +224,63 @@ object JobCodec {
             resultOpens = resultOpens,
             corrections = json.getJSONObject("corrections").let { obj ->
                 obj.keys().asSequence().associate { key -> key.toInt() to obj.getString(key) }
+            },
+            // The result from "Schnell" is worth showing even if the check is not readable; it can be done again.
+            check = json.optJSONObject("check")?.let { runCatching { decodeCheck(it) }.getOrNull() }
+        )
+    }
+
+    private fun encodeCheck(check: CheckRecord) = JSONObject().apply {
+        put("status", check.status.wire)
+        put("attempts", check.attempts)
+        put("stop", check.stop?.wire ?: JSONObject.NULL)
+        check.result?.let { result ->
+            put("result", JSONObject().apply {
+                put("transcript", result.transcript ?: JSONObject.NULL)
+                put("words", encodeWords(result.words))
+                put("gaps", encodeGaps(result.gaps))
+                put("possibleGaps", encodeGaps(result.possibleGaps))
+                put("performance", JSONArray(result.performance))
+                put("modelId", result.modelId)
+                put("modelName", result.modelName)
+                put("elapsedMs", result.elapsedMs)
+            })
+        }
+    }
+
+    private fun decodeCheck(json: JSONObject): CheckRecord {
+        val status = CheckStatus.entries.first { it.wire == json.getString("status") }
+        return CheckRecord(
+            status = status,
+            attempts = json.getInt("attempts").also { require(it >= 0) },
+            stop = json.optStringOrNull("stop")?.let { wire -> CheckStop.entries.first { it.wire == wire } },
+            result = if (status != CheckStatus.DONE) null else json.getJSONObject("result").let { result ->
+                CheckResult(
+                    transcript = result.optStringOrNull("transcript"),
+                    words = decodeWords(result.getJSONArray("words")),
+                    gaps = decodeGaps(result, "gaps"),
+                    possibleGaps = decodeGaps(result, "possibleGaps"),
+                    performance = result.getJSONArray("performance").let { array -> List(array.length()) { array.getString(it) } },
+                    modelId = result.getString("modelId"),
+                    modelName = result.getString("modelName"),
+                    elapsedMs = result.getLong("elapsedMs")
+                )
             }
         )
     }
+
+    private fun encodeWords(words: List<TranscriptWord>) = JSONArray().also { array ->
+        words.forEach { word ->
+            array.put(JSONObject().apply {
+                put("t", word.text)
+                put("s", word.startMs ?: JSONObject.NULL)
+                put("e", word.endMs ?: JSONObject.NULL)
+                put("p", word.probability.toDouble())
+            })
+        }
+    }
+
+    private fun decodeWords(array: JSONArray) = List(array.length()) { index -> decodeWord(array.getJSONObject(index)) }
 
     private fun encodeGaps(gaps: List<SpeechGap>) = JSONArray().also { array ->
         gaps.forEach { gap -> array.put(JSONObject().put("s", gap.startMs).put("e", gap.endMs)) }

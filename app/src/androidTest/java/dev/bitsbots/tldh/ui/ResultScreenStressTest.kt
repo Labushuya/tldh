@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.bitsbots.tldh.analysis.ReplyTone
+import dev.bitsbots.tldh.analysis.TextComparison
 import dev.bitsbots.tldh.audio.AudioFormat
 import dev.bitsbots.tldh.audio.AudioMetadata
 import dev.bitsbots.tldh.audio.AudioValidation
@@ -24,6 +25,7 @@ import dev.bitsbots.tldh.transcription.SpeechGap
 import dev.bitsbots.tldh.transcription.TranscriptWord
 import dev.bitsbots.tldh.transcription.TranscriptionOutcome
 import dev.bitsbots.tldh.transcription.TranscriptionStatus
+import dev.bitsbots.tldh.ui.screens.CheckActions
 import dev.bitsbots.tldh.ui.screens.ResultScreen
 import dev.bitsbots.tldh.ui.theme.TldhTheme
 import org.junit.Assert.assertTrue
@@ -41,15 +43,36 @@ class ResultScreenStressTest {
     val compose = createComposeRule()
 
     @Test
-    fun longTranscriptWithManyUncertainWordsStaysResponsive() {
-        val result = longResult(words = 900)
+    fun longTranscriptWithManyUncertainWordsStaysResponsive() = assertResponsive(longResult(words = 900), secondPass = null)
+
+    /** Fifteen minutes in the accurate text, with a difference every ten words, while nothing else is going on. */
+    @Test
+    fun longCheckedTranscriptStaysResponsive() {
+        val result = longResult(words = 2_000)
+        val words = result.transcription.words
+        val quick = words.mapIndexedNotNull { i, word -> if (i % 30 == 9) null else if (i % 10 == 9) word.copy(text = "anders") else word }
+        val comparison = TextComparison.of(quick, words)
+        assertTrue(comparison.differences.size > 150)
+        val checked = CheckedText(comparison, quick, comparison.critical(quick, words, emptyList()))
+        assertResponsive(result.copy(checked = checked), SecondPass.Done(comparison.differences.size, checked.critical.size))
+    }
+
+    private fun assertResponsive(result: TldhUiState.Result, secondPass: SecondPass?) {
 
         var generation by mutableIntStateOf(0)
         val cold = timed("first frame (cold, includes Compose start-up)") {
             compose.setContent {
                 TldhTheme {
                     key(generation) {
-                        ResultScreen(result = result, markUncertain = true, tone = ReplyTone.FREUNDLICH, onToneChange = {}, onClose = {})
+                        ResultScreen(
+                            result = result,
+                            secondPass = { secondPass },
+                            check = CheckActions(onStart = null, onCancel = {}, onShow = {}),
+                            markUncertain = true,
+                            tone = ReplyTone.FREUNDLICH,
+                            onToneChange = {},
+                            onClose = {}
+                        )
                     }
                 }
             }

@@ -155,6 +155,12 @@ abstract class EngineTestBase {
         File(lib, "mode.txt").writeText(mode)
     }
 
+    /** The same for cohere-cli alone, so that "Genau" can hold or fail after "Schnell" has worked. */
+    protected fun accurate(mode: String) {
+        File(lib, "release").delete()
+        File(lib, "cohere-mode.txt").writeText(mode)
+    }
+
     protected fun releaseWhisper() = File(lib, "release").writeText("")
 
     /** One output path per started whisper process; for the others "tinyasr " or "cohere " and the path of the input. */

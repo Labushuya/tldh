@@ -176,6 +176,15 @@ components:
     backgroundColor: "rgba(251, 113, 133, 0.18)"
     textColor: "{colors.on-surface}"
     typography: "{typography.transcript}"
+  word-subtle:
+    backgroundColor: "{colors.background}"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.transcript}"
+  check-line:
+    backgroundColor: "{colors.glass-bar}"
+    textColor: "{colors.on-surface-muted}"
+    typography: "{typography.caption}"
+    height: 52px
   row-missing-speech:
     backgroundColor: "rgba(251, 113, 133, 0.14)"
     textColor: "{colors.on-surface}"
@@ -305,6 +314,10 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 
 **Possibly missing.** Where only a word or two may be missing, a small outlined "…?" stands in the line, in muted color: it is a hint, not a warning. Tapping plays that moment; the legend under the transcript says "…? hier könnte etwas fehlen", and a screen reader hears it in the flow of the text. Nothing else on the screen mentions it. Below a text from "Schnell" one muted line adds that single words can be missing.
 
+**Check line.** While "Genau" checks a text of "Schnell", one line below the title says so: "Wird genauer geprüft · 45 %", with "Abbrechen". It has no spinner and no bar, because somebody is reading. The same line later offers the accurate text ("12 Unterschiede, davon 2 wichtig", "Genaue Fassung anzeigen"), switches between both, or says in one sentence why there was no check, with "Genauer prüfen". It belongs to the top bar and keeps its height, so the text never moves. Nothing on the screen or in a notification says "fertig" before the last pass is over.
+
+**Differences.** In the accurate text, a wavy rose line with tint means "please check", amber dots without tint mean "unsure, or understood differently by „Schnell“". The quiet mark has no tint, because it is far more frequent and must not disturb reading. Tapping plays the place and opens a glass pane with both versions, which stays until it is closed. What only "Schnell" heard is a "…?" in the line, in rose if it is a number, a time or a negation.
+
 **Play button.** Round, outlined, at least 72 × 48 dp, play icon plus timestamp. While playing it fills with primary and shows three equalizer bars; a glass snippet pane with a stop button floats at the bottom.
 
 **Waveform.** 3 dp bars on a 6 dp pitch. Idle bars use outline color; progress fills them with glow up to a blinking white frontier. The processing waveform is computed from the real loudness of the voice note.
@@ -321,6 +334,7 @@ The mark: three vertical bars of decreasing height (3 : 2 : 1) followed by a dot
 - Do say where text is missing, in the place where it is missing and in copied text.
 - Do say in one plain sentence why something does not start right now (memory, heat) and what the user can do. No technical terms.
 - Do keep a waiting voice note (interrupted, or before the model is set up) until the user taps "Verwerfen". Back leaves the app or asks; it never deletes.
+- Don't change a text somebody is reading. Offer the better one and keep the place.
 - Don't use gradients as backgrounds, glows behind cards, or neon outlines.
 - Don't use the accent or glow color for small text.
 - Don't use emoji or AI sparkle icons; icons are 24 dp line icons with round caps.
