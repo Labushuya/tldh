@@ -375,6 +375,8 @@ private val licenses = listOf(
     License("Bricolage Grotesque · SIL Open Font License 1.1 · The Bricolage Grotesque Project Authors", "BricolageGrotesque-OFL.txt"),
     License("AndroidX, Jetpack Compose, Kotlin · Apache License 2.0", "Apache-2.0.txt")
 )
+                        is UpdateUiState.NeedsNewerAndroid ->
+                            "Du hast die neueste Version für dein Handy. Version ${state.version} braucht ein neueres Android." to TldhColors.TextMuted
 
 @Composable
 private fun LicenseDialog(license: License, onDismiss: () -> Unit) {

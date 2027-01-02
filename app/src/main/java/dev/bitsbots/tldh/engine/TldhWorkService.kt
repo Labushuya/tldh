@@ -123,13 +123,8 @@ class TldhWorkService : Service() {
     private fun goForeground(status: WorkStatus) {
         val notification = WorkNotifications.work(this, status)
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && status.transcribing) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                }
-                startForeground(WorkNotifications.ID_WORK, notification, type)
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && status.transcribing) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
             } else {
                 startForeground(WorkNotifications.ID_WORK, notification)
             }

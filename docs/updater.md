@@ -21,6 +21,9 @@ A release is eligible only if:
 - SHA256 exists in `SHA256SUMS.txt`
 - release is not yanked
 - manifest validates
+- this phone's Android version is at least `minSdk` from `release-manifest.json`; without that field the release is offered as before
+
+`minSdk` comes from `app/build.gradle.kts`. If only newer releases for a newer Android exist, the app says so instead of calling itself up to date. Versions up to 0.7.6 do not read the field: on Android 9 they still offer newer releases, and Android refuses to install them.
 
 Legacy split flavor assets such as `tldh-offline-*.apk` and `tldh-updater-*.apk` are intentionally ignored.
 

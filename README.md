@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/Labushuya/tldh/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Labushuya/tldh/ci.yml?branch=main&label=CI&color=A50B5E" alt="CI"></a>
   <a href="https://github.com/Labushuya/tldh/releases/latest"><img src="https://img.shields.io/github/v/release/Labushuya/tldh?label=Release&color=A50B5E" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Android-9%2B%20·%20arm64-160815" alt="Android 9+, arm64">
+  <img src="https://img.shields.io/badge/Android-10%2B%20·%20arm64-160815" alt="Android 10+, arm64">
   <img src="https://img.shields.io/badge/Privacy-100%25%20offline-34D399" alt="Privacy: offline">
   <img src="https://img.shields.io/badge/License-MIT-FDF7FB" alt="MIT">
 </p>
@@ -75,7 +75,7 @@ bash scripts/gradle.sh lintDebug testDebugUnitTest assembleDebug
 
 Signed releases are built by CI on every version bump merged to `main` and need `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
 
-Baseline: Kotlin 2.4 · AGP 9.2.1 · Compose BOM 2026.04.01 · compileSdk/targetSdk 36 · minSdk 28 · package `dev.bitsbots.tldh`.
+Baseline: Kotlin 2.4 · AGP 9.2.1 · Compose BOM 2026.04.01 · compileSdk/targetSdk 36 · minSdk 29 · package `dev.bitsbots.tldh`.
 
 More: [architecture](docs/architecture.md) · [release process](docs/release.md) · [updater rules](docs/updater.md) · [testing](docs/testing.md) · [changelog](CHANGELOG.md).
 

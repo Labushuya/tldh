@@ -26,6 +26,8 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 - Sentences, dates and amounts are never joined across a place where speech is missing; "…" shows where a sentence is cut off.
 - "Stellen prüfen" lists times, numbers and negations before conditions and must/can, recognizes durations ("halbe Stunde", "anderthalb", "Minuten") and can show all places instead of the first six.
 - Model downloads name the reason in plain words if something goes wrong (no connection, too little storage, damaged file) and check the free storage first. Cancelling takes effect at once, also while the connection hangs.
+- Android 10 or newer is required. The update check only offers versions that install on your phone, and says so if a newer one needs a newer Android.
+- At least two processor cores stay free, and the recognition steps behind the app you are using. "Schnell" uses at most three cores.
 - The start screen shows the chosen mode ("Ausgewogen · bereit") instead of the model name.
 - The progress and the remaining time no longer jump back while a voice note is recognized.
 - On the question about an interrupted voice note, the back gesture only leaves the app. Only "Verwerfen" deletes.
