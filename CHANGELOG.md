@@ -7,6 +7,9 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 ## [Unreleased]
 
 ### Added
+- "Genau" is now [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano), for phones with at least 6 GB of memory: clearly fewer mishearings than the other recognitions. It is loaded only if you choose it in the settings (335 MB). A voice note of almost 5 minutes took 33 to 87 seconds on three test phones. Long voice notes are recognized piece by piece, each one cut in a pause. In power saving mode it starts only if you say so. On smaller phones the settings say why it is missing.
+- Large models go on loading where they stopped, after a lost connection, a cancelled download or a restart. Over mobile data or a hotspot, tl;dh asks before it loads 100 MB or more. A running download can be cancelled in the app, not only in the notification.
+- Where only a word or two may be missing, the transcript shows a small "…?"; tapping plays that moment. It does not count as a place to check and is not copied. Below a text from "Schnell" a line says that single words can be missing.
 - tl;dh looks at what your phone has left before it starts. If there is too little free memory, the voice note waits and the app says why; with Whisper you can start anyway. On a warm phone it uses fewer processor cores, on a hot one it waits and starts by itself once the phone has cooled down.
 - After loading a recognition, tl;dh tries it on a short German sentence and tells you how long this phone needs for one minute of audio. If the test fails, it says so, and you can choose another one. A waiting voice note starts after a few seconds at the latest.
 - Settings: "Dein Handy" shows what the phone is equipped for, the measured speed, and the reason if something is not possible at the moment.
@@ -26,6 +29,8 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 - On Android 13 and newer, Android no longer saves a picture of tl;dh for the recents overview (`setRecentsScreenshotEnabled(false)`). If you open the overview straight from a result, Android still shows the open app live, and older versions show a picture as before. Screenshots stay possible.
 
 ### Changed
+- Whisper small is now called "Gründlich"; its old name "Genau" stands for Cohere Transcribe. Nothing else changes for those who use it.
+- New permission "Netzwerkstatus" (granted by Android without a question), only to find out whether a download would use mobile data.
 - Android 10 or newer is required. The update check only offers versions that install on your phone, and says so if a newer one needs a newer Android.
 - At least two processor cores stay free, and the recognition steps behind the app you are using. "Schnell" uses at most three cores.
 - Sentences, dates and amounts are never joined across a place where speech is missing; "…" shows where a sentence is cut off.

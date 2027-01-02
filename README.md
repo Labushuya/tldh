@@ -19,13 +19,13 @@
 ## How it works
 
 1. In WhatsApp, long-press a voice note → **Share** → **tl;dh**, or tap **Audiodatei öffnen** in the app.
-2. tl;dh transcribes it on the device with [TinyASR](https://github.com/dkaraush/tinyasr), usually within seconds, or with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) if you choose so. You can watch the waveform fill and the first sentences appear, or put the phone away: processing continues in the background and a notification tells you when it's ready.
+2. tl;dh transcribes it on the device with [TinyASR](https://github.com/dkaraush/tinyasr), usually within seconds. If you want it more exact, choose [Cohere Transcribe](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) through [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), or [whisper.cpp](https://github.com/ggml-org/whisper.cpp). You can watch the waveform fill and the first sentences appear, or put the phone away: processing continues in the background and a notification tells you when it's ready.
 3. You get the result:
    - **Kurz gesagt** – the most informative sentences, word for word from the transcript.
    - **Stellen prüfen** – uncertain words that can change the meaning (times, numbers, durations and negations first, then conditions and must/can), each with a play button for that exact moment.
    - **Kernpunkte** – questions to you, dates and amounts (uncertain ones are marked), requests.
    - **Antworten** – three replies in your tone (kurz, freundlich, förmlich), one tap to copy. Or copy the whole thing as a note.
-   - **Nicht verstanden** – if somebody speaks but no words were recognized, the result says so, with a button to hear exactly that part: in the transcript, under "Stellen prüfen" and, if a lot is missing, above the summary.
+   - **Nicht verstanden** – if somebody speaks but no words were recognized, the result says so, with a button to hear exactly that part: in the transcript, under "Stellen prüfen" and, if a lot is missing, above the summary. Where only a word or two may be missing, a small "…?" in the transcript says so.
    - **Transkript** – uncertain words are tinted *and* underlined (dotted = unsure, wavy = very unsure), tap to hear them.
 4. Close the result and the session is gone: audio, transcript and summary are deleted. If the app is killed in the middle, the voice note is still there on the next start: a finished result comes back, an interrupted transcription runs again (after two interruptions you choose). If something goes wrong, e.g. the storage is full, tl;dh says why and you can try again without sharing it a second time.
 
@@ -34,7 +34,7 @@ Nothing is generated or invented: summaries and replies are built by rules from 
 ## Privacy
 
 - Speech recognition and summary run **only on the phone**. No cloud, no account, no analytics, no ads.
-- Internet is used for exactly two things, both only when you tap: downloading a recognition model once (34 MB for "Schnell", pinned revision, SHA-256 verified) and checking for app updates.
+- Internet is used for exactly two things, both only when you tap: downloading a recognition model once (34 MB for "Schnell", 335 MB for "Genau", pinned revision, SHA-256 verified) and checking for app updates.
 - Audio and transcript live in a private job folder of the app until you close, discard or replace the voice note. Anything older than 24 hours is deleted the next time you open tl;dh. The original audio is never changed or deleted.
 - Copied text is marked as sensitive, so Android 13+ hides it from the clipboard preview.
 - On Android 13+ no picture of tl;dh is saved for the recents overview. Opened straight from a result, the overview still shows the open app live. Screenshots stay possible.
@@ -46,13 +46,14 @@ Details: [docs/privacy.md](docs/privacy.md).
 
 Download `tldh-<version>.apk` from the [latest release](https://github.com/Labushuya/tldh/releases/latest) and open it. Later updates come from inside the app (**Einstellungen → Updates → Prüfen**); every APK is checked against its SHA-256 before Android's installer opens. No background polling, no silent installs.
 
-Requirements: Android 10 or newer on a 64-bit ARM phone (arm64-v8a). "Schnell" runs on every such phone and needs about 150 MB of memory while it works. The Whisper models need about 285 and 490 MB, and tl;dh wants at least 1.5 GB to stay free besides them, which is tight on phones with 4 GB. On first use the app downloads a recognition model. "Schnell" is the default; the others can be chosen in the settings:
+Requirements: Android 10 or newer on a 64-bit ARM phone (arm64-v8a). "Schnell" runs on every such phone and needs about 150 MB of memory while it works. "Genau" needs about 650 MB and the Whisper models about 285 and 490 MB, and tl;dh wants at least 1.5 GB to stay free besides them, which is tight on phones with 4 GB. "Genau" is therefore only offered from 6 GB on. On first use the app downloads a recognition model. "Schnell" is the default; the others can be chosen in the settings:
 
 | Mode | Download | For |
 |---|---:|---|
 | **Schnell** · TinyASR French/German | 34 MB | every arm64 phone: a 5-minute note takes about 6 to 12 seconds on the phones we measured |
+| **Genau** · Cohere Transcribe 2 Nano (Q4_K_M) | 335 MB | phones with 6 GB or more: the fewest mishearings of all; a 5-minute note took 33 to 87 seconds on three phones |
 | Ausgewogen · Whisper base (q5_1) | 60 MB | every arm64 phone |
-| Genau · Whisper small (q5_1) | 190 MB | phones with dotprod/fp16 CPU and ≥ 6 GB RAM; clearly fewer mishearings than Ausgewogen, but the slowest |
+| Gründlich · Whisper small (q5_1) | 190 MB | phones with dotprod/fp16 CPU and ≥ 6 GB RAM; clearly fewer mishearings than Ausgewogen, but the slowest. Called "Genau" in earlier versions |
 
 tl;dh goes by what your phone has left at the moment, so Android and your other apps stay fluent:
 
@@ -74,9 +75,10 @@ The app follows one dark, calm visual system: depth from surface steps instead o
 bash scripts/gradle.sh lintDebug testDebugUnitTest assembleDebug
 ```
 
-`scripts/gradle.sh` uses an installed Gradle or bootstraps one. The build cross-compiles two recognizers for arm64-v8a with NDK `27.2.12479018`:
+`scripts/gradle.sh` uses an installed Gradle or bootstraps one. The build cross-compiles three recognizers for arm64-v8a with NDK `27.2.12479018`:
 
 - `tinyasr-cli` ([native/tinyasr-cli](native/tinyasr-cli), TinyASR at a pinned commit plus a small patch for word confidence), see [scripts/build-tinyasr-android.sh](scripts/build-tinyasr-android.sh). Needs [rustup](https://rustup.rs); the script installs the pinned Rust version with the Android target if it is missing.
+- `cohere-cli` ([native/cohere-cli](native/cohere-cli), transcribe.cpp at a pinned commit, reduced to one model family) in three CPU variants, see [scripts/build-cohere-android.sh](scripts/build-cohere-android.sh).
 - `whisper-cli` (whisper.cpp `v1.9.5`, pinned commit) in two CPU variants, see [scripts/build-whisper-android.sh](scripts/build-whisper-android.sh).
 
 Signed releases are built by CI on every version bump merged to `main` and need `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
@@ -103,4 +105,4 @@ The separate [STT bench](stt-bench/README.md) app compares speech-to-text engine
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Third-party components (TinyASR, Silero VAD, whisper.cpp, Whisper models, Bricolage Grotesque, a test sentence by Thorsten Müller) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MIT, see [LICENSE](LICENSE). Third-party components (TinyASR, Silero VAD, transcribe.cpp, Cohere Transcribe, whisper.cpp, Whisper models, Bricolage Grotesque, a test sentence by Thorsten Müller) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
