@@ -85,6 +85,7 @@ class UiTextTest {
         assertEquals("in 21 s transkribiert", UiText.transcribedIn(21_200))
         assertEquals("in 1:05 min transkribiert", UiText.transcribedIn(65_000))
         assertEquals("in 1 s transkribiert", UiText.transcribedIn(300))
+        assertEquals("in 21 s genau geprüft", UiText.checkedIn(21_200))
     }
 
     @Test

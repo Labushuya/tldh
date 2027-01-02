@@ -18,6 +18,7 @@ import dev.bitsbots.tldh.transcription.TinyAsrGerman
 import dev.bitsbots.tldh.transcription.WhisperModelCatalog
 import dev.bitsbots.tldh.ui.SecondPass
 import dev.bitsbots.tldh.ui.TldhUiState
+import dev.bitsbots.tldh.ui.UiText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,7 +100,8 @@ class SecondPassTest : EngineTestBase() {
         assertEquals("The time is unsure, because the other one heard another", setOf("um 15 Uhr"), result.summary.unsurePhrases.keys)
         assertEquals("Ich komme um 15 Uhr.", result.summary.tldr)
         assertEquals("15 Uhr.", result.checked!!.critical.single().difference.accurate.of(result.transcription.words).joinToString(" ") { it.text })
-        assertEquals("Geteilt · in 1 s genau geprüft", result.subtitle)
+        // How long it took depends on the computer the test runs on.
+        assertEquals("Geteilt · ${UiText.checkedIn(onDisk().check!!.result!!.elapsedMs)}", result.subtitle)
         assertTrue(result.summary.technicalDetails.toString(), "Vergleich mit „Schnell“: 1 Unterschied, davon 1 bei Zahlen, Zeiten oder Verneinungen" in result.summary.technicalDetails)
         engine.showVersion(accurate = false)
         assertEquals("Ich komme um 5 Uhr.", result.summary.tldr)
