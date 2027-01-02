@@ -15,10 +15,12 @@ internal class SpokenToken(
     /** A number, a time, a date, an amount or a negation: getting it wrong changes what was agreed. */
     val critical: Boolean,
     val firstWord: Int,
-    val lastWord: Int
+    val lastWord: Int,
+    /** The same for "hab" and "habe", see [WordVariants]. Not in [key], which also says what is written together: "habich". */
+    private val variant: String = key
 ) {
     /** Two words with different endings ("dritte", "dritten") are not the same, but "3." stands for both. */
-    fun sameAs(other: SpokenToken): Boolean = key == other.key ||
+    fun sameAs(other: SpokenToken): Boolean = key == other.key || variant == other.variant ||
         ((digits || other.digits) && (readings.isNotEmpty() || other.readings.isNotEmpty()) && (readings + key).any { it in other.readings || it == other.key })
 }
 
@@ -163,8 +165,8 @@ internal object SpokenForm {
         val tokens = ArrayList<SpokenToken>(parts.size)
         var i = 0
 
-        fun add(key: String, count: Int, critical: Boolean, digits: Boolean = true, readings: List<String> = emptyList()) {
-            tokens += SpokenToken(key, readings, digits, critical, parts[i].word, parts[i + count - 1].lastWord)
+        fun add(key: String, count: Int, critical: Boolean, digits: Boolean = true, readings: List<String> = emptyList(), variant: String = key) {
+            tokens += SpokenToken(key, readings, digits, critical, parts[i].word, parts[i + count - 1].lastWord, variant)
             i += count
         }
 
@@ -190,7 +192,10 @@ internal object SpokenForm {
                 }
                 else -> {
                     val critical = current.digits || current.number || CriticalWordDetector.categoryOf(current.key) in criticalCategories
-                    add(current.key, 1, critical, current.digits, current.readings)
+                    // "20 Grad" is a temperature, not "20 gerade".
+                    val degrees = current.key == "grad" && parts.getOrNull(i - 1)?.number == true
+                    val variant = if (degrees) current.key else WordVariants.of(current.key)
+                    add(current.key, 1, critical, current.digits, current.readings, variant)
                 }
             }
         }
@@ -199,6 +204,41 @@ internal object SpokenForm {
 
     /** "zwei und zwanzig", "ein tausend fünf hundert": more parts are not worth looking for. */
     private const val MAX_NUMBER_PARTS = 4
+}
+
+/**
+ * Words that are spoken or written in more than one way and still are the same word: "hab" and "habe". A list and no
+ * rule such as "without the e at the end", because that would also join what means something else. Left out on purpose:
+ * - negations, numbers and times ("nix", "nich", "heut"): there even a small difference is worth a look,
+ * - what can be another word ("ne", "was", "mal", "mein", "krieg"),
+ * - what can be another person or tense ("könnt", "müsst"), or a request instead of a statement ("komm", "mach", "sag").
+ */
+internal object WordVariants {
+    val groups: List<List<String>> = listOf(
+        listOf("habe", "hab"),
+        listOf("hätte", "hätt"),
+        listOf("wäre", "wär"),
+        listOf("würde", "würd"),
+        listOf("werde", "werd"),
+        listOf("möchte", "möcht"),
+        listOf("brauche", "brauch"),
+        listOf("finde", "find"),
+        listOf("glaube", "glaub"),
+        listOf("hoffe", "hoff"),
+        listOf("kenne", "kenn"),
+        listOf("freue", "freu"),
+        listOf("sehe", "seh"),
+        listOf("nehme", "nehm"),
+        listOf("gebe", "geb"),
+        listOf("ist", "is"),
+        listOf("gerade", "grade", "grad"),
+        listOf("gerne", "gern"),
+        listOf("alleine", "allein"),
+        listOf("okay", "ok")
+    )
+    private val first = groups.flatMap { group -> group.map { it to group.first() } }.toMap()
+
+    fun of(word: String): String = first[word] ?: word
 }
 
 /** German number words up to 999,999. */

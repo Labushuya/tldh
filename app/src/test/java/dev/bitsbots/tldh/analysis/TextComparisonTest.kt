@@ -57,7 +57,7 @@ class TextComparisonTest {
         assertErrors(0, "Ich gehe runter laufen", "Ich gehe runterlaufen")
         assertErrors(1, "Ich bin da.", "Ich bin dir.")
         assertErrors(2, "Ich schwör's dir", "Ich schwöre es dir")
-        assertErrors(1, "Ich habe grad Zeit.", "Ich habe gerade Zeit.")
+        assertErrors(0, "Ich habe grad Zeit.", "Ich habe gerade Zeit.")
         assertErrors(0, "Wie bitte?!", "wie bitte")
         assertErrors(0, "Er sagte: „Komm!“ — und ging …", "er sagte komm und ging")
         assertErrors(0, "Ich sage (dir gestern) Abend", "Ich sage dir gestern Abend")
@@ -144,6 +144,54 @@ class TextComparisonTest {
         assertSame("Es ist 12.10 Uhr", "Es ist 12:10.")
         assertErrors(1, "um 15:30", "um 15:13")
         assertErrors(1, "um halb acht", "um acht")
+    }
+
+    // --- The same word, spoken in another way ---
+
+    @Test
+    fun everyListedVariantIsTheSameWordInBothDirections() {
+        WordVariants.groups.forEach { group -> assertSame(*group.map { "Also $it dann" }.toTypedArray()) }
+        assertSame("Ich hab grad Zeit.", "Ich habe gerade Zeit.", "ich hab grade Zeit")
+        assertSame("Bis 3 hab ich Zeit", "Bis drei habe ich Zeit")
+    }
+
+    @Test
+    fun theListHoldsNoWordTwiceAndNothingThatIsCritical() {
+        val all = WordVariants.groups.flatten()
+        assertEquals(all.distinct(), all)
+        assertEquals(emptyList<String>(), all.filter { CriticalWordDetector.categoryOf(it) != null || GermanNumbers.valueOf(it) != null || GermanNumbers.ordinalOf(it) != null })
+    }
+
+    @Test
+    fun whatCouldMeanSomethingElseStaysADifference() {
+        listOf(
+            // Negations, numbers, times and amounts.
+            "nicht" to "nich", "nichts" to "nix", "nein" to "ne", "kein" to "ein", "heute" to "heut", "zwei" to "drei", "15 Uhr" to "5 Uhr", "20 Euro" to "12 Euro",
+            // Other words.
+            "eine" to "ne", "einen" to "nen", "etwas" to "was", "einmal" to "mal", "meine" to "mein", "kriege" to "krieg", "lange" to "lang",
+            // Another person, tense or mood.
+            "habe" to "hatte", "habe" to "haben", "hab" to "hat", "hätte" to "hatte", "wäre" to "war", "würde" to "wurde", "werde" to "werden", "sehe" to "sieh",
+            "kann" to "kannst", "könnte" to "könnt", "müsste" to "müsst", "wollte" to "wollt", "ist" to "bist",
+            // A statement and a request.
+            "komme" to "komm", "mache" to "mach", "sage" to "sag"
+        ).forEach { (a, b) -> assertErrors(1, "Also $a dann", "Also $b dann") }
+        assertErrors(1, "Es sind 20 Grad", "Es sind 20 gerade")
+        assertErrors(1, "Es sind zwanzig Grad", "Es sind dreißig Grad")
+    }
+
+    @Test
+    fun variantsDoNotHideWhatIsNextToThem() {
+        assertEquals(listOf("!|nicht"), shown("Ich hab Zeit", "Ich habe nicht Zeit"))
+        assertEquals(listOf("!5 Uhr|15 Uhr"), shown("Ich hab um 5 Uhr Zeit", "Ich habe um 15 Uhr Zeit"))
+        assertSame("hab ich", "habich")
+        assertErrors(1, "Es sind wanzig Grad", "Es sind 20 Grad")
+    }
+
+    /** Only the comparison knows about variants: words the accurate recognition was not sure of stay marked. */
+    @Test
+    fun aVariantIsNotMarkedUnlessTheRecognitionWasUnsure() {
+        assertEquals(emptyMap<String, WordMark>(), marks("Ich hab grad Zeit", "Ich habe gerade Zeit"))
+        assertEquals(mapOf("habe" to WordMark.SUBTLE), marks("Ich hab Zeit", "Ich ?habe Zeit"))
     }
 
     // --- Real differences ---
